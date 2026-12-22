@@ -1,0 +1,32 @@
+spring:
+  application:
+    name: health-backend
+  profiles:
+    default: dev
+  datasource:
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      connection-init-sql: SET TIME ZONE 'Asia/Shanghai'
+      connection-timeout: 5000
+  jackson:
+    time-zone: Asia/Shanghai
+  flyway:
+    # M1.1 仅验证连接，不创建迁移历史表。
+    enabled: false
+  sql:
+    init:
+      mode: never
+
+server:
+  address: ${SERVER_ADDRESS:127.0.0.1}
+  port: 8080
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+      show-components: never

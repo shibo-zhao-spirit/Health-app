@@ -1,0 +1,10 @@
+spring:
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://127.0.0.1:5432/health_app}
+    username: ${DB_USERNAME:health_app}
+    password: ${DB_PASSWORD}
+
+management:
+  endpoint:
+    health:
+      show-components: always
