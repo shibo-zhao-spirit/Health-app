@@ -8,7 +8,7 @@ JDK 21 和 Maven 在构建容器内运行，无需在虚拟机安装。
 
 ### 1. 检查环境和端口
 
-先停止面试陪练项目。两个项目共用默认端口，分开运行。
+启动前确认 8080 和 5432 端口未被占用。
 
 ```bash
 docker version
@@ -101,7 +101,7 @@ docker compose exec -T postgres psql -U health_app -d health_app \
 
 需要从宿主机验证时，可访问 `http://192.168.200.128:8080/actuator/health`。
 
-### 5. 排查与停机
+### 5. 排查启动问题
 
 若服务未就绪，在虚拟机查看最近的日志。
 
@@ -110,7 +110,9 @@ docker compose ps -a
 docker compose logs --tail=100 postgres backend
 ```
 
-切回面试陪练项目前执行下列命令释放端口并保留数据库卷。
+### 6. 停止服务
+
+执行以下命令释放端口并保留数据库卷。
 
 ```bash
 docker compose down
