@@ -1,10 +1,14 @@
 # 健康管理 App
 
-## M1.1 · 在 CentOS 7 虚拟机上验收
+## M1.2 · 在 Ubuntu 虚拟机上验收
 
-以下命令在 NAT 虚拟机 `192.168.200.128` 的 Bash 中执行。使用 Docker Engine 和
-Compose v2，虚拟机需能访问 GitHub 私有仓库、Docker Hub 和 Maven Central。
+以下命令在 Ubuntu 虚拟机的 Bash 中执行。使用 Docker Engine 和
+Compose v2，虚拟机需能访问 GitHub、Docker Hub 和 Maven Central。
 JDK 21 和 Maven 在构建容器内运行，无需在虚拟机安装。
+
+已完成 M1.1 的用户可直接从第 2 步的更新命令开始。保留原目录、`.env` 和 PostgreSQL 卷。
+Flyway 在首次启动时创建两张业务表及迁移历史表。程序只在用户表为空时创建自用账号
+`owner`，不开放注册，当前也没有登录接口。
 
 ### 1. 检查环境和端口
 
@@ -24,7 +28,7 @@ ss -lnt | grep -E ':(8080|5432)[[:space:]]' || true
 
 ### 2. 获取代码
 
-首次克隆使用已授权的 GitHub 账号。若虚拟机使用 SSH 密钥，可将 HTTPS 地址换成
+首次克隆可直接使用公开仓库。若虚拟机使用 SSH 密钥，可将 HTTPS 地址换成
 `git@github.com:shibo-zhao-spirit/Health-app.git`。不要将凭据写入仓库地址。
 
 ```bash
@@ -65,17 +69,30 @@ docker compose config -q
 ```
 
 校验成功时没有输出。不要分享展开后的 Compose 配置。数据库密码用于初始化持久卷，
-已有数据时更改 `.env` 不会同步修改数据库角色密码。JWT 密钥仅注入后端，M1.1 尚未启用鉴权。
+已有数据时更改 `.env` 不会同步修改数据库角色密码。JWT 密钥仅注入后端，尚未启用鉴权。
 
 ### 4. 构建、启动并等待健康检查
 
-后端构建、运行和 PostgreSQL 16 均选用 Alpine 镜像。老内核如需要已有的
-seccomp 等兼容设置，仅在虚拟机仓库根目录保留 `compose.override.yaml`。
-Compose 会自动合并它，Git 已忽略该文件。仓库不提供放宽安全策略的配置。
-若在镜像构建阶段报错，容器运行时的 override 不会作用于构建阶段。
+首次启动 M1.2 时，用以下命令输入自用账号密码并启动。输入不会回显，密码请自行妥善保存。
+密码不能为空或全空白，UTF-8 编码最多 72 字节。不要使用数据库密码或 JWT 密钥。
+应用仅将 BCrypt 哈希写入 `sys_user`。若首次未提供有效密码，迁移记录会保留，补填密码后重试即可。
 
 ```bash
-docker compose config -q && docker compose up -d --build
+(
+  set -e
+  IFS= read -r -s -p '请设置 owner 的初始密码: ' INITIAL_USER_PASSWORD
+  echo
+  export INITIAL_USER_PASSWORD
+  docker compose config -q
+  docker compose up -d --build
+)
+```
+
+后续更新直接执行 `docker compose up -d --build`，无需再提供初始密码。
+已有账号时更改该变量不会重置密码。临时输入的密码仍在首次创建的后端容器环境中，
+请在第 5 步完成复验并重建后端容器。
+
+```bash
 for i in {1..36}; do
   states=$(docker compose ps -q postgres backend | xargs -r docker inspect -f '{{.State.Health.Status}}')
   [ "$(echo "$states" | grep -cx healthy)" = 2 ] && break
@@ -84,24 +101,52 @@ done
 docker compose ps
 curl -fsS -i --max-time 10 http://127.0.0.1:8080/actuator/health
 echo
-docker compose exec -T postgres psql -U health_app -d health_app \
-  -c 'SHOW server_version;' \
-  -c "SELECT count(*) FROM pg_tables WHERE schemaname = 'public';"
 ```
 
 首次构建需要下载镜像和 Maven 依赖。后续拉取新代码同样使用 `--build`。
 后端使用 `prod` 配置，在容器内监听 `0.0.0.0:8080`，通过 `postgres:5432`
 连接数据库。PostgreSQL 就绪后才启动后端。
 
-验收通过应同时满足以下条件。
+两个容器均应显示 `healthy`，HTTP 状态为 200，响应体为 `{"status":"UP"}`。
 
-- `docker compose ps` 中 `postgres` 和 `backend` 均显示 `healthy`。
-- HTTP 状态为 200，响应体为 `{"status":"UP"}`，包含数据库连通性判断。
-- PostgreSQL 版本为 16.x，全新数据卷的 `public` 表数为 0。M1.1 暂不运行 Flyway。
+### 5. 核对迁移和初始化结果
 
-需要从宿主机验证时，可访问 `http://192.168.200.128:8080/actuator/health`。
+在同一个 Bash 会话中执行。查询只输出账号信息与检查结果，不显示密码哈希。
 
-### 5. 排查启动问题
+```bash
+check_schema() {
+  docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U health_app -d health_app <<'SQL'
+SHOW server_version;
+SELECT version, success FROM flyway_schema_history ORDER BY installed_rank;
+SELECT id, username, timezone, created_at, updated_at,
+       password_hash LIKE '$2%' AND length(password_hash) = 60 AS bcrypt_format
+FROM sys_user;
+SELECT count(*) AS tokens FROM refresh_token;
+SELECT conrelid::regclass AS table_name, pg_get_constraintdef(oid) AS definition
+FROM pg_constraint
+WHERE conrelid IN ('sys_user'::regclass, 'refresh_token'::regclass)
+ORDER BY 1, 2;
+SQL
+}
+check_schema
+```
+
+预期 PostgreSQL 为 16.x，版本 1 只有一条成功记录。仅有一名用户 `owner`，时区为
+`Asia/Shanghai`，`bcrypt_format` 为 `t`。令牌数为 0。两表各有主键，
+`username` 和 `token_hash` 分别唯一，`user_id` 引用 `sys_user(id)`。
+
+首次验收后确保 `.env` 中的 `INITIAL_USER_PASSWORD` 留空或不存在。重建后端，
+复用同一个数据库，确认健康检查恢复、迁移记录和账号时间戳不变。
+
+```bash
+unset INITIAL_USER_PASSWORD
+docker compose up -d --no-deps --force-recreate backend
+curl --retry 24 --retry-delay 3 --retry-connrefused --max-time 10 -fsS http://127.0.0.1:8080/actuator/health
+echo
+check_schema
+```
+
+### 6. 排查启动问题
 
 若服务未就绪，在虚拟机查看最近的日志。
 
@@ -110,7 +155,7 @@ docker compose ps -a
 docker compose logs --tail=100 postgres backend
 ```
 
-### 6. 停止服务
+### 7. 停止服务
 
 执行以下命令释放端口并保留数据库卷。
 

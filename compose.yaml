@@ -29,6 +29,7 @@ services:
       DB_USERNAME: health_app
       DB_PASSWORD: ${DB_PASSWORD:?请在 .env 设置 DB_PASSWORD}
       JWT_SECRET: ${JWT_SECRET:?请在 .env 设置 JWT_SECRET}
+      INITIAL_USER_PASSWORD: ${INITIAL_USER_PASSWORD:-}
       TZ: Asia/Shanghai
     ports:
       - "8080:8080"

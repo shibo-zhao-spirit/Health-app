@@ -11,8 +11,8 @@ spring:
   jackson:
     time-zone: Asia/Shanghai
   flyway:
-    # M1.1 仅验证连接，不创建迁移历史表。
-    enabled: false
+    enabled: true
+    locations: classpath:db/migration
   sql:
     init:
       mode: never
