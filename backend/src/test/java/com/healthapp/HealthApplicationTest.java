@@ -1,66 +1,26 @@
 package com.healthapp;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import org.flywaydb.core.Flyway;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.springframework.boot.SpringApplication;
-import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
-import org.springframework.web.context.support.StandardServletEnvironment;
 
-import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
-import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-class HealthApplicationTest {
-
-    private EmbeddedPostgres postgres;
-    private JdbcTemplate jdbc;
-
-    @BeforeEach
-    void startPostgres() throws IOException {
-        postgres = EmbeddedPostgres.builder().setServerConfig("listen_addresses", "127.0.0.1").start();
-        jdbc = new JdbcTemplate(postgres.getPostgresDatabase());
-    }
-
-    @AfterEach
-    void stopPostgres() throws IOException {
-        if (postgres != null) {
-            postgres.close();
-        }
-    }
-
-    private ServletWebServerApplicationContext start(String profile, String password) {
-        var application = new SpringApplication(HealthApplication.class);
-        application.setEnvironment(new StandardServletEnvironment() {
-            @Override
-            public Map<String, Object> getSystemEnvironment() {
-                return password == null ? Map.of() : Map.of("INITIAL_USER_PASSWORD", password);
-            }
-        });
-        return (ServletWebServerApplicationContext) application.run(
-                "--spring.profiles.active=" + profile,
-                "--server.port=0",
-                "--spring.datasource.url=jdbc:postgresql://127.0.0.1:" + postgres.getPort() + "/postgres",
-                "--spring.datasource.username=postgres",
-                "--spring.datasource.password=");
-    }
+class HealthApplicationTest extends PostgresTestSupport {
 
     @ParameterizedTest
     @ValueSource(strings = {"dev", "prod"})
@@ -113,6 +73,14 @@ class HealthApplicationTest {
                         "SELECT count(*) FROM flyway_schema_history WHERE version = '1' AND success", Long.class))
                         .isEqualTo(1);
             }
+        }
+    }
+
+    @Test
+    void refusesToStartWithoutValidJwtSecret() {
+        for (String invalid : new String[]{"", "1234", "z".repeat(64)}) {
+            assertThatThrownBy(() -> start("prod", UUID.randomUUID().toString(), invalid))
+                    .rootCause().hasMessageContaining("JWT_SECRET");
         }
     }
 

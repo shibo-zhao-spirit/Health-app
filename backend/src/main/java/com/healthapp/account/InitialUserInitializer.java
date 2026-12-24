@@ -15,10 +15,12 @@ class InitialUserInitializer {
 
     private final JdbcTemplate jdbc;
     private final ConfigurableEnvironment environment;
+    private final BCryptPasswordEncoder passwordEncoder;
 
-    InitialUserInitializer(JdbcTemplate jdbc, ConfigurableEnvironment environment) {
+    InitialUserInitializer(JdbcTemplate jdbc, ConfigurableEnvironment environment, BCryptPasswordEncoder passwordEncoder) {
         this.jdbc = jdbc;
         this.environment = environment;
+        this.passwordEncoder = passwordEncoder;
     }
 
     @PostConstruct
@@ -34,7 +36,7 @@ class InitialUserInitializer {
         }
 
         // 并发启动时只允许首个实例创建账号，其他实例不修改已有密码。
-        String hash = new BCryptPasswordEncoder(12).encode(password);
+        String hash = passwordEncoder.encode(password);
         jdbc.update("INSERT INTO sys_user (username, password_hash) VALUES ('owner', ?) "
                 + "ON CONFLICT (username) DO NOTHING", hash);
     }

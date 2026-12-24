@@ -1,7 +1,29 @@
-# 健康管理后端 · M1.2
+# 健康管理后端 · M1.3
 
 正式验收请按[虚拟机 Docker Compose 步骤](../README.md)执行。以下是可选的 Windows 开发检查，
 使用 JDK 21 和 Maven 3.9。PowerShell 命令均从项目根目录执行。
+
+## 登录接口
+
+请求使用 `Content-Type: application/json`。健康检查、登录和刷新允许匿名调用，其余请求要求
+`Authorization: Bearer <accessToken>`。受保护接口只从已验签 JWT 的 `sub` 取用户 ID，
+不使用请求体、查询参数或自定义请求头声明的身份。
+
+| POST 路径 | JSON 字段 | 成功响应 |
+| --- | --- | --- |
+| `/api/v1/auth/login` | `username`、`password` | 200，返回令牌对 |
+| `/api/v1/auth/refresh` | `refreshToken` | 200，返回新令牌对，旧 refresh token 立即失效 |
+| `/api/v1/auth/logout` | `refreshToken`，另需 Bearer 认证 | 204，只吊销本人提交的 refresh token，重复登出仍返回 204 |
+
+令牌对包含 `tokenType`（Bearer）、`accessToken`、`expiresIn`（900 秒）和 `refreshToken`。
+JWT 使用 HS256，签发者为 `health-app`，过期无宽限期。登出后，已签发的 JWT 仍可用至过期。
+refresh token 由 32 字节随机数生成，数据库只存 SHA-256 摘要，每次签发有效期 30 天。
+刷新时直接发送 refresh token，由数据库记录确定归属。不要附加过期的 JWT。
+如果附带 JWT，需有效且属于同一用户。客户端应串行刷新并保存新令牌对。
+
+账号不存在与密码错误都返回 401 和 `{"code":"INVALID_CREDENTIALS"}`。
+按直连 IP 在单个后端进程内限流，每 60 秒最多 10 次登录尝试，含成功请求。
+超限返回 429 和 `Retry-After: 60`，重启会清空计数。请勿在日志中记录密码或令牌。
 
 ## 本地集成测试
 
@@ -11,16 +33,19 @@ mvn -f backend/pom.xml clean verify
 
 测试通过 Zonky 在本机随机端口启动临时 PostgreSQL 16.16，分别以 `dev` 和 `prod` 启动应用并请求
 `/actuator/health`。覆盖 Flyway 首次及重复迁移、账号初始化、BCrypt 校验、唯一约束和外键。
-缺少有效初始密码的测试预期会出现启动失败日志。结束后自动关闭应用和临时数据库。
+鉴权测试通过 HTTP 覆盖登录、统一报错、限流、哈希存储、令牌过期与篡改、轮换、吊销和用户隔离。
+还会并发刷新同一令牌并模拟签发失败，检查事务回滚。无效初始密码或 JWT 密钥会触发预期的启动失败日志，
+模拟写库失败时会出现预期的数据库约束异常和 HTTP 500。结束后自动关闭应用和临时数据库。
 首次运行需要从 Maven Central 下载依赖，无需安装 Docker 或预建数据库。
 
-预期结果为 `Tests run: 5, Failures: 0, Errors: 0, Skipped: 0` 和 `BUILD SUCCESS`。
+预期结果为 `Tests run: 14, Failures: 0, Errors: 0, Skipped: 0` 和 `BUILD SUCCESS`。
 
 ## 连接已有 PostgreSQL
 
 准备一个可连接的数据库和登录角色。默认的 `dev` 配置使用本机 5432 端口，库名和用户名均为
 `health_app`。启动会运行 PostgreSQL 迁移，请使用专用数据库。首次启动时输入数据库密码和
 自用账号的独立密码。已建立账号后无需再设置 `INITIAL_USER_PASSWORD`。
+下面的开发命令临时生成 JWT 密钥，每次重启都会使旧 JWT 失效。虚拟机使用固定的 `.env` 密钥。
 
 ```powershell
 $env:SPRING_PROFILES_ACTIVE = "dev"
@@ -28,9 +53,15 @@ $env:DB_URL = "jdbc:postgresql://127.0.0.1:5432/health_app"
 $env:DB_USERNAME = "health_app"
 $env:DB_PASSWORD = (Get-Credential -UserName $env:DB_USERNAME -Message "请输入 PostgreSQL 密码").GetNetworkCredential().Password
 try {
+    $key = New-Object byte[] 32
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($key) } finally { $rng.Dispose() }
+    $env:JWT_SECRET = [BitConverter]::ToString($key).Replace("-", "")
     $env:INITIAL_USER_PASSWORD = (Get-Credential -UserName owner -Message "请设置自用账号初始密码").GetNetworkCredential().Password
     & "$env:JAVA_HOME\bin\java.exe" -jar backend/target/health-backend-0.0.1-SNAPSHOT.jar
 } finally {
+    Remove-Item Env:JWT_SECRET -ErrorAction SilentlyContinue
+    Remove-Variable key -ErrorAction SilentlyContinue
     Remove-Item Env:INITIAL_USER_PASSWORD -ErrorAction SilentlyContinue
     Remove-Item Env:DB_PASSWORD -ErrorAction SilentlyContinue
 }

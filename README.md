@@ -1,14 +1,14 @@
 # 健康管理 App
 
-## M1.2 · 在 Ubuntu 虚拟机上验收
+## M1.3 · 在 Ubuntu 虚拟机上验收
 
 以下命令在 Ubuntu 虚拟机的 Bash 中执行。使用 Docker Engine 和
 Compose v2，虚拟机需能访问 GitHub、Docker Hub 和 Maven Central。
 JDK 21 和 Maven 在构建容器内运行，无需在虚拟机安装。
 
-已完成 M1.1 的用户可直接从第 2 步的更新命令开始。保留原目录、`.env` 和 PostgreSQL 卷。
-Flyway 在首次启动时创建两张业务表及迁移历史表。程序只在用户表为空时创建自用账号
-`owner`，不开放注册，当前也没有登录接口。
+已完成 M1.2 的用户保留原目录、`.env` 和 PostgreSQL 卷。执行第 2 步的更新命令后，
+直接运行 `docker compose up -d --build`，按第 4 步检查健康状态，再执行第 6 步。
+本次沿用原有两张业务表，不新增迁移。程序只在用户表为空时创建自用账号 `owner`，不开放注册。
 
 ### 1. 检查环境和端口
 
@@ -69,11 +69,11 @@ docker compose config -q
 ```
 
 校验成功时没有输出。不要分享展开后的 Compose 配置。数据库密码用于初始化持久卷，
-已有数据时更改 `.env` 不会同步修改数据库角色密码。JWT 密钥仅注入后端，尚未启用鉴权。
+已有数据时更改 `.env` 不会同步修改数据库角色密码。后端要求 `JWT_SECRET` 为 64 位十六进制字符串。
 
 ### 4. 构建、启动并等待健康检查
 
-首次启动 M1.2 时，用以下命令输入自用账号密码并启动。输入不会回显，密码请自行妥善保存。
+仅在空库首次启动时，用以下命令输入自用账号密码并启动。输入不会回显，密码请自行妥善保存。
 密码不能为空或全空白，UTF-8 编码最多 72 字节。不要使用数据库密码或 JWT 密钥。
 应用仅将 BCrypt 哈希写入 `sys_user`。若首次未提供有效密码，迁移记录会保留，补填密码后重试即可。
 
@@ -132,7 +132,7 @@ check_schema
 ```
 
 预期 PostgreSQL 为 16.x，版本 1 只有一条成功记录。仅有一名用户 `owner`，时区为
-`Asia/Shanghai`，`bcrypt_format` 为 `t`。令牌数为 0。两表各有主键，
+`Asia/Shanghai`，`bcrypt_format` 为 `t`。首次登录前令牌数为 0。两表各有主键，
 `username` 和 `token_hash` 分别唯一，`user_id` 引用 `sys_user(id)`。
 
 首次验收后确保 `.env` 中的 `INITIAL_USER_PASSWORD` 留空或不存在。重建后端，
@@ -146,7 +146,52 @@ echo
 check_schema
 ```
 
-### 6. 排查启动问题
+### 6. 验收登录、轮换和登出
+
+在虚拟机交互式终端运行，使用 Python 3 标准库。输入 M1.2 设置的 `owner` 密码。
+命令只显示路径和状态码。验收成功会留下两条已吊销的令牌记录。
+
+```bash
+python3 - <<'PY'
+import getpass, json, secrets, urllib.error, urllib.request
+
+def post(action, data, expected, access=None):
+    headers = {"Content-Type": "application/json"}
+    if access:
+        headers["Authorization"] = "Bearer " + access
+    req = urllib.request.Request("http://127.0.0.1:8080/api/v1/auth/" + action,
+                                 json.dumps(data).encode(), headers)
+    try:
+        result = urllib.request.urlopen(req, timeout=10)
+    except urllib.error.HTTPError as error:
+        result = error
+    with result:
+        print(action, result.status)
+        if result.status != expected:
+            raise SystemExit(f"验收失败，预期 {expected}")
+        return json.loads(result.read() or b"{}")
+
+password = getpass.getpass("owner 密码: ")
+wrong = post("login", {"username": "owner", "password": secrets.token_hex(16)}, 401)
+unknown = post("login", {"username": secrets.token_hex(16), "password": "invalid"}, 401)
+if wrong != unknown:
+    raise SystemExit("两种登录失败响应不同")
+first = post("login", {"username": "owner", "password": password}, 200)
+old = {"refreshToken": first["refreshToken"]}
+second = post("refresh", old, 200)
+post("refresh", old, 401)
+current = {"refreshToken": second["refreshToken"]}
+post("logout", current, 401)
+post("logout", current, 204, second["accessToken"])
+post("refresh", current, 401)
+print("M1.3 验收通过")
+PY
+```
+
+同一 IP 在滚动 60 秒内最多登录 10 次。若多次运行遇到 429，等待 60 秒后重试。
+令牌期限、身份校验和过期测试见[后端说明](backend/README.md)。
+
+### 7. 排查启动问题
 
 若服务未就绪，在虚拟机查看最近的日志。
 
@@ -155,7 +200,7 @@ docker compose ps -a
 docker compose logs --tail=100 postgres backend
 ```
 
-### 7. 停止服务
+### 8. 停止服务
 
 执行以下命令释放端口并保留数据库卷。
 
