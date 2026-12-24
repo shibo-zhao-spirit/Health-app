@@ -1,9 +1,10 @@
 # 健康管理 App
 
-## M2.1 同步数据模型与上传契约
+## M2.2 批次上传
 
-本阶段只新增 Flyway V2 和上传契约。`POST /api/v1/sync/batches` 将在 M2.2 实现，
-以下 JSON 用于约定客户端与服务端的数据格式。现阶段可按下方虚拟机步骤核对数据库。
+`POST /api/v1/sync/batches` 已按 M2.1 契约开放，沿用 Flyway V2 的五张表。
+每批在一个事务中处理，校验或写库失败时整批回滚，包括批次记录和已更新的版本。
+下文约定的跳过属于正常结果，同批其他有效范围仍可应用。只写入明确上传的记录，不做整窗差集删除。
 
 | 表 | 唯一键 | 用途 |
 | --- | --- | --- |
@@ -157,16 +158,17 @@
   同一用户、同一批次且摘要一致时，返回原计数和原范围结果，`duplicate` 为 `true`，不重复写入。
   摘要不符或批次属于其他用户时统一返回 HTTP 409 和 `{"code":"BATCH_ID_CONFLICT"}`，不返回原结果。
   缺失或无效 JWT 返回 401，字段或窗口非法、`schemaVersion` 不支持时返回 400。
+  写库失败返回 HTTP 500 和 `{"code":"BATCH_WRITE_FAILED"}`，可以用原批次原请求体重试。
 
-## M2.1 · 在 Ubuntu 虚拟机上验收
+## M2.2 · 在 Ubuntu 虚拟机上更新服务
 
 以下命令在 Ubuntu 虚拟机的 Bash 中执行。使用 Docker Engine 和
 Compose v2，虚拟机需能访问 GitHub、Docker Hub 和 Maven Central。
 JDK 21 和 Maven 在构建容器内运行，无需在虚拟机安装。
 
-已完成 M1.2 的用户保留原目录、`.env` 和 PostgreSQL 卷。执行第 2 步的更新命令后，
-直接运行 `docker compose up -d --build`，按第 4 步检查健康状态，再执行第 5 步的 `check_schema`。
-Flyway 会保留原有账号和令牌，新增五张同步表。第 6 步为可选的 M1.3 登录验收。
+已完成 M2.1 的用户保留原目录、`.env` 和 PostgreSQL 卷。执行第 2 步的更新命令后，
+直接运行 `docker compose up -d --build`，按第 4 步检查健康状态。数据库版本仍为 V2。
+批次上传的[集成测试](backend/README.md#本地集成测试)使用独立临时数据库，不会改动虚拟机中的健康数据。
 
 ### 1. 检查环境和端口
 

@@ -1,7 +1,7 @@
-# 健康管理后端 · M2.1
+# 健康管理后端 · M2.2
 
-同步表与上传契约见[项目 README](../README.md)。M2.1 只有 Flyway V2 迁移，尚未开放批次上传。
-正式验收请按项目 README 中的虚拟机 Docker Compose 步骤执行。以下是可选的 Windows 开发检查，
+`POST /api/v1/sync/batches` 的同步表、请求和响应见[项目 README](../README.md)。
+部署请按项目 README 中的虚拟机 Docker Compose 步骤执行。以下是可选的 Windows 开发检查，
 使用 JDK 21 和 Maven 3.9。PowerShell 命令均从项目根目录执行。
 
 ## 登录接口
@@ -41,7 +41,12 @@ mvn -f backend/pom.xml clean verify
 模拟写库失败时会出现预期的数据库约束异常和 HTTP 500。结束后自动关闭应用和临时数据库。
 首次运行需要从 Maven Central 下载依赖，无需安装 Docker 或预建数据库。
 
-预期结果为 `Tests run: 19, Failures: 0, Errors: 0, Skipped: 0` 和 `BUILD SUCCESS`。
+批次上传测试使用 HTTP 登录取得 JWT，上传后直接查询 PostgreSQL 核对数据和窗口。
+覆盖原始字节幂等、并发重试与版本竞争、修正和恢复、连续空读、权限撤销、部分读取、
+身份与来源隔离。回滚测试让第二个范围触发约束异常，检查首个范围和批次一起回滚后原请求可重试。
+单独运行这组测试可执行 `mvn -f backend/pom.xml -Dtest=SyncIntegrationTest test`。
+
+全量预期结果为 `Tests run: 28, Failures: 0, Errors: 0, Skipped: 0` 和 `BUILD SUCCESS`。
 
 ## 连接已有 PostgreSQL
 
