@@ -1,6 +1,7 @@
-# 健康管理后端 · M1.3
+# 健康管理后端 · M2.1
 
-正式验收请按[虚拟机 Docker Compose 步骤](../README.md)执行。以下是可选的 Windows 开发检查，
+同步表与上传契约见[项目 README](../README.md)。M2.1 只有 Flyway V2 迁移，尚未开放批次上传。
+正式验收请按项目 README 中的虚拟机 Docker Compose 步骤执行。以下是可选的 Windows 开发检查，
 使用 JDK 21 和 Maven 3.9。PowerShell 命令均从项目根目录执行。
 
 ## 登录接口
@@ -33,12 +34,14 @@ mvn -f backend/pom.xml clean verify
 
 测试通过 Zonky 在本机随机端口启动临时 PostgreSQL 16.16，分别以 `dev` 和 `prod` 启动应用并请求
 `/actuator/health`。覆盖 Flyway 首次及重复迁移、账号初始化、BCrypt 校验、唯一约束和外键。
+同步表测试从带用户和令牌的 V1 库升级到 V2，覆盖五张表的唯一键、来源和用户隔离、日指标类型与单位、
+软删除和恢复、分期未知值以及同一采样时刻的时区换算。
 鉴权测试通过 HTTP 覆盖登录、统一报错、限流、哈希存储、令牌过期与篡改、轮换、吊销和用户隔离。
 还会并发刷新同一令牌并模拟签发失败，检查事务回滚。无效初始密码或 JWT 密钥会触发预期的启动失败日志，
 模拟写库失败时会出现预期的数据库约束异常和 HTTP 500。结束后自动关闭应用和临时数据库。
 首次运行需要从 Maven Central 下载依赖，无需安装 Docker 或预建数据库。
 
-预期结果为 `Tests run: 14, Failures: 0, Errors: 0, Skipped: 0` 和 `BUILD SUCCESS`。
+预期结果为 `Tests run: 19, Failures: 0, Errors: 0, Skipped: 0` 和 `BUILD SUCCESS`。
 
 ## 连接已有 PostgreSQL
 

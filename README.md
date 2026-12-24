@@ -1,14 +1,172 @@
 # 健康管理 App
 
-## M1.3 · 在 Ubuntu 虚拟机上验收
+## M2.1 同步数据模型与上传契约
+
+本阶段只新增 Flyway V2 和上传契约。`POST /api/v1/sync/batches` 将在 M2.2 实现，
+以下 JSON 用于约定客户端与服务端的数据格式。现阶段可按下方虚拟机步骤核对数据库。
+
+| 表 | 唯一键 | 用途 |
+| --- | --- | --- |
+| `sync_batch` | 全局 `batch_id` | 归属用户、请求摘要、批次状态、结果计数、各范围的结果和创建时间 |
+| `sync_window` | `user_id, date, metric, source` | 各范围的服务端版本、已覆盖的时间上界和更新时间 |
+| `health_daily_metric` | `user_id, date, metric_type, source` | 每日汇总值和单位 |
+| `sleep_session` | `user_id, source, record_key` | 整段睡眠的起止时间与可空的分期时长 |
+| `heart_rate_sample` | `user_id, source, sample_at` | 带时间的心率样本，保留夜间明细 |
+
+五张表均通过 `user_id` 引用 `sys_user.id`。日指标和睡眠用 `deleted_at` 软删除，
+正常查询只取 `deleted_at IS NULL`。软删除保留唯一键，恢复时更新原行。
+
+### 请求
+
+使用 `Content-Type: application/json` 和 `Authorization: Bearer <accessToken>`。
+身份只取已验签 JWT 的 `sub`，请求体各层均不允许 `userId`。以下是一个单日批次。
+
+```json
+{
+  "batchId": "45c8f255-c96a-41c7-84a8-f927fbc81be4",
+  "source": "example.watch",
+  "deviceId": "device-01",
+  "windowStart": "2026-01-02T00:00:00+08:00",
+  "windowEnd": "2026-01-03T00:00:00+08:00",
+  "timezone": "Asia/Shanghai",
+  "readAt": "2026-01-03T08:30:00+08:00",
+  "schemaVersion": 1,
+  "scopes": [
+    {
+      "date": "2026-01-02",
+      "metric": "steps",
+      "readStatus": "SUCCESS",
+      "baseRevision": 2,
+      "dataUntil": "2026-01-03T00:00:00+08:00",
+      "records": [{"value": 6350, "unit": "count"}]
+    },
+    {
+      "date": "2026-01-02",
+      "metric": "sleep_session",
+      "readStatus": "SUCCESS",
+      "baseRevision": 0,
+      "dataUntil": "2026-01-03T00:00:00+08:00",
+      "records": [{
+        "recordKey": "sleep-001",
+        "startAt": "2026-01-01T23:15:00+08:00",
+        "endAt": "2026-01-02T06:45:00+08:00",
+        "awakeSeconds": 600,
+        "lightSeconds": null,
+        "deepSeconds": 4200,
+        "remSeconds": null
+      }]
+    },
+    {
+      "date": "2026-01-02",
+      "metric": "heart_rate_sample",
+      "readStatus": "SUCCESS",
+      "baseRevision": 0,
+      "dataUntil": "2026-01-03T00:00:00+08:00",
+      "records": [{"sampleAt": "2026-01-02T01:05:00+08:00", "bpm": 62}]
+    },
+    {
+      "date": "2026-01-02",
+      "metric": "distance",
+      "readStatus": "NO_PERMISSION",
+      "baseRevision": 0,
+      "dataUntil": null,
+      "records": []
+    }
+  ]
+}
+```
+
+- 顶层字段和每个 scope 的六个字段均必填。`schemaVersion` 为整数 1，独立于 Flyway 版本。
+  `batchId` 是客户端生成的 UUID。`source` 是稳定的数据来源标识，每批一个来源。
+  `deviceId` 标识上传设备，两者均为非空字符串，设备不参与数据唯一键或身份判断。
+- `timezone` 固定为 `Asia/Shanghai`。`date` 是该时区的自然日，格式为 `YYYY-MM-DD`。
+  时间戳用带偏移量或 Z 的 ISO 8601 格式，精度最多微秒。窗口为左闭右开
+  `[windowStart, windowEnd)`，起点必须早于终点。`readAt` 仅记录客户端读取时间。
+- `scopes` 为非空数组，批内每个 `date × metric` 只能出现一次，未提交的范围保持不变。
+  每个 scope 覆盖自然日与批次窗口的非空交集。`dataUntil` 是已读到的排他上界，
+  有值时须晚于交集起点且不超过交集终点。它可以早于 `windowEnd`，也不等于最后一条样本的时间。
+- `baseRevision` 为非负整数，首次为 0，此后使用服务端上次返回的 `revision`。
+  版本只在同一用户、日期、指标和来源内比较，不能用 `readAt` 覆盖较新的版本。
+
+### records 结构
+
+日指标只接受以下六种 `metric`，成功时每个范围恰好一条记录，包含 `value` 和 `unit`。
+值为非负有限数，步数必须为整数。日指标的统计区间为 `[当天零点, dataUntil)`。
+
+| metric | 含义 | unit |
+| --- | --- | --- |
+| `steps` | 步数 | `count` |
+| `distance` | 距离 | `m` |
+| `active_kcal` | 活动消耗 | `kcal` |
+| `total_kcal` | 总消耗 | `kcal` |
+| `hr_avg` | 平均心率 | `bpm` |
+| `hr_max` | 最高心率 | `bpm` |
+
+以下两个 `metric` 表示明细范围，成功时可有多条记录，不能作为日指标写入。
+
+- `sleep_session` 以非空 `recordKey` 区分记录，`startAt < endAt`。
+  按 `endAt` 所在本地日期归属，跨午夜保留完整起止时间。`awakeSeconds`、`lightSeconds`、
+  `deepSeconds`、`remSeconds` 为可选非负整数秒。缺省或 `null` 表示未知，不能用 0 代替。
+- `heart_rate_sample` 每条包含 `sampleAt` 和正整数 `bpm`，按 `sampleAt` 所在本地日期归属。
+  等价偏移量表示的同一时刻只允许一条样本。
+
+睡眠的 `endAt` 和心率的 `sampleAt` 必须落在对应范围起点（含）与 `dataUntil`（不含）之间。
+同一范围内的记录键不得重复。
+
+| readStatus | records 和 dataUntil | 约定 |
+| --- | --- | --- |
+| `SUCCESS` | 有记录，上界必填 | 版本匹配后可接收，允许对同一时段的数据作修正 |
+| `EMPTY` | 空数组，上界必填 | 已读取但无记录，保留原数据，连续空读也不自动删除 |
+| `NO_PERMISSION` | 空数组，`null` | 权限不足，保留原数据 |
+| `READ_FAILED` | 空数组，`null` | 读取失败，保留原数据 |
+| `PARTIAL` | 已读记录数组或 `[]`，上界为已确认的读取边界或 `null` | 读取不完整，跳过该范围，待完整重读 |
+
+未提供可靠上界时 `PARTIAL` 只传空数组。非 `SUCCESS` 范围不推进版本和覆盖时间。
+本版不根据缺失记录推断删除，也不把读取失败记为数值 0。
+
+### 响应
+
+以下响应假设原有步数被修正，睡眠和心率样本为新增记录。
+
+```json
+{
+  "status": "PARTIAL",
+  "duplicate": false,
+  "inserted": 2,
+  "updated": 1,
+  "deleted": 0,
+  "skipped": 0,
+  "scopeResults": [
+    {"date": "2026-01-02", "metric": "steps", "status": "APPLIED", "revision": 3, "dataUntil": "2026-01-03T00:00:00+08:00"},
+    {"date": "2026-01-02", "metric": "sleep_session", "status": "APPLIED", "revision": 1, "dataUntil": "2026-01-03T00:00:00+08:00"},
+    {"date": "2026-01-02", "metric": "heart_rate_sample", "status": "APPLIED", "revision": 1, "dataUntil": "2026-01-03T00:00:00+08:00"},
+    {"date": "2026-01-02", "metric": "distance", "status": "SKIPPED", "code": "NO_PERMISSION", "revision": 0, "dataUntil": null}
+  ],
+  "serverTime": "2026-01-03T00:30:01Z"
+}
+```
+
+- 已完成批次返回 HTTP 200。全部范围应用为 `SUCCESS`，部分应用为 `PARTIAL`，全部跳过为 `FAILED`。
+  `PROCESSING` 仅用于数据库内部。`serverTime` 为本次响应的服务端时间。
+- 四个计数均按记录统计。新增、更新（含恢复）、软删除、跳过的记录分别计数。
+  空数组不增加 `skipped`，被跳过的范围仍返回结果。`deleted` 预留给明确的删除，本版为 0。
+- `scopeResults` 与请求范围一一对应。每个 `APPLIED` 范围将版本加一。
+  `SKIPPED` 的 `code` 为对应的读取状态或 `REVISION_CONFLICT`。版本不匹配时不写该范围，
+  客户端按返回的服务端版本重新读取并用新批次提交。结果中的 `dataUntil` 为服务端已接收的上界。
+- 网络重试复用原 `batchId` 和原 UTF-8 JSON 请求体字节，服务端计算 SHA-256 小写十六进制摘要。
+  同一用户、同一批次且摘要一致时，返回原计数和原范围结果，`duplicate` 为 `true`，不重复写入。
+  摘要不符或批次属于其他用户时统一返回 HTTP 409 和 `{"code":"BATCH_ID_CONFLICT"}`，不返回原结果。
+  缺失或无效 JWT 返回 401，字段或窗口非法、`schemaVersion` 不支持时返回 400。
+
+## M2.1 · 在 Ubuntu 虚拟机上验收
 
 以下命令在 Ubuntu 虚拟机的 Bash 中执行。使用 Docker Engine 和
 Compose v2，虚拟机需能访问 GitHub、Docker Hub 和 Maven Central。
 JDK 21 和 Maven 在构建容器内运行，无需在虚拟机安装。
 
 已完成 M1.2 的用户保留原目录、`.env` 和 PostgreSQL 卷。执行第 2 步的更新命令后，
-直接运行 `docker compose up -d --build`，按第 4 步检查健康状态，再执行第 6 步。
-本次沿用原有两张业务表，不新增迁移。程序只在用户表为空时创建自用账号 `owner`，不开放注册。
+直接运行 `docker compose up -d --build`，按第 4 步检查健康状态，再执行第 5 步的 `check_schema`。
+Flyway 会保留原有账号和令牌，新增五张同步表。第 6 步为可选的 M1.3 登录验收。
 
 ### 1. 检查环境和端口
 
@@ -124,14 +282,17 @@ FROM sys_user;
 SELECT count(*) AS tokens FROM refresh_token;
 SELECT conrelid::regclass AS table_name, pg_get_constraintdef(oid) AS definition
 FROM pg_constraint
-WHERE conrelid IN ('sys_user'::regclass, 'refresh_token'::regclass)
+WHERE conrelid IN ('sys_user'::regclass, 'refresh_token'::regclass,
+                   'sync_batch'::regclass, 'sync_window'::regclass, 'health_daily_metric'::regclass,
+                   'sleep_session'::regclass, 'heart_rate_sample'::regclass)
 ORDER BY 1, 2;
 SQL
 }
 check_schema
 ```
 
-预期 PostgreSQL 为 16.x，版本 1 只有一条成功记录。仅有一名用户 `owner`，时区为
+预期 PostgreSQL 为 16.x，版本 1、2 各有一条成功记录。五张同步表的主键与上方表格一致。
+首次初始化仅有一名用户 `owner`，时区为
 `Asia/Shanghai`，`bcrypt_format` 为 `t`。首次登录前令牌数为 0。两表各有主键，
 `username` 和 `token_hash` 分别唯一，`user_id` 引用 `sys_user(id)`。
 

@@ -32,7 +32,8 @@ class HealthApplicationTest extends PostgresTestSupport {
             assertThat(appJdbc.queryForObject("SHOW TIME ZONE", String.class)).isEqualTo("Asia/Shanghai");
             assertThat(jdbc.queryForObject("SHOW server_version", String.class)).startsWith("16.");
             assertThat(jdbc.queryForList("SELECT tablename FROM pg_tables WHERE schemaname = 'public'", String.class))
-                    .containsExactlyInAnyOrder("sys_user", "refresh_token", "flyway_schema_history");
+                    .containsExactlyInAnyOrder("sys_user", "refresh_token", "flyway_schema_history",
+                            "sync_batch", "sync_window", "health_daily_metric", "sleep_session", "heart_rate_sample");
 
             int port = app.getWebServer().getPort();
             var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/actuator/health"))
@@ -69,9 +70,9 @@ class HealthApplicationTest extends PostgresTestSupport {
             try (var app = start("prod", nextPassword)) {
                 assertThat(app.isActive()).isTrue();
                 assertThat(jdbc.queryForList("SELECT password_hash FROM sys_user", String.class)).containsExactly(hash);
-                assertThat(jdbc.queryForObject(
-                        "SELECT count(*) FROM flyway_schema_history WHERE version = '1' AND success", Long.class))
-                        .isEqualTo(1);
+                assertThat(jdbc.queryForList(
+                        "SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank", String.class))
+                        .containsExactly("1", "2");
             }
         }
     }
