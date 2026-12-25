@@ -1,0 +1,98 @@
+package com.shibozhao.health.probe
+
+import java.io.IOException
+import java.net.Proxy
+import java.util.concurrent.TimeUnit
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+
+fun serverAddress(input: String): String {
+    val url = requireNotNull(input.trim().toHttpUrlOrNull())
+    require(url.username.isEmpty() && url.password.isEmpty() && url.encodedPath == "/" &&
+        url.query == null && url.fragment == null)
+    if (!url.isHttps) {
+        val ip = url.host.split(".").map { part ->
+            val n = part.toInt()
+            require(n in 0..255 && n.toString() == part)
+            n
+        }
+        require(ip.size == 4 && (ip[0] == 10 || ip[0] == 192 && ip[1] == 168 ||
+            ip[0] == 172 && ip[1] in 16..31 || ip == listOf(127, 0, 0, 1)))
+    }
+    return url.toString().removeSuffix("/")
+}
+
+data class Account(val address: String, val username: String) {
+    val namespace get() = org.json.JSONArray(listOf(address, username, GADGETBRIDGE)).toString()
+}
+
+class Tokens(val access: String, val refresh: String) {
+    init { require(access.isNotBlank() && refresh.isNotBlank()) }
+}
+
+class HttpFailure(val status: Int) : IOException()
+class LoginRequired : IOException()
+
+class SyncApi(address: String) {
+    private val root = serverAddress(address) + "/api/v1"
+
+    private companion object {
+        val json = "application/json; charset=utf-8".toMediaType()
+        val client = OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .proxy(Proxy.NO_PROXY)
+            .callTimeout(90, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(75, TimeUnit.SECONDS)
+            .writeTimeout(45, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private fun post(path: String, bytes: ByteArray, bearer: String? = null): JSONObject {
+        val request = Request.Builder().url(root + path)
+            .post(bytes.toRequestBody(json))
+            .apply { if (bearer != null) header("Authorization", "Bearer $bearer") }
+            .build()
+        return client.newCall(request).execute().use { response ->
+            if (response.code != 200) throw HttpFailure(response.code)
+            JSONObject(requireNotNull(response.body).string())
+        }
+    }
+
+    private fun authenticate(path: String, body: JSONObject): Tokens {
+        val obj = post(path, body.toString().toByteArray(Charsets.UTF_8))
+        require(obj.getString("tokenType").equals("Bearer", ignoreCase = true))
+        return Tokens(obj.getString("accessToken"), obj.getString("refreshToken"))
+    }
+
+    fun login(username: String, password: String): Tokens =
+        authenticate("/auth/login", JSONObject().put("username", username).put("password", password))
+
+    fun upload(batch: Batch, tokens: Tokens, saveRotated: (Tokens) -> Unit): UploadResult {
+        fun send(pair: Tokens) = parseResult(batch, post("/sync/batches", batch.bytes, pair.access))
+        try {
+            return send(tokens)
+        } catch (e: HttpFailure) {
+            if (e.status != 401) throw e
+        }
+        // Never send the expired access token to refresh. Persist the new pair before replay.
+        val rotated = try {
+            authenticate("/auth/refresh", JSONObject().put("refreshToken", tokens.refresh))
+                .also(saveRotated)
+        } catch (_: Exception) {
+            throw LoginRequired()
+        }
+        try {
+            return send(rotated)
+        } catch (e: HttpFailure) {
+            if (e.status == 401) throw LoginRequired()
+            throw e
+        }
+    }
+}
