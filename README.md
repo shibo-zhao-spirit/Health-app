@@ -1,10 +1,10 @@
 # 健康管理 App
 
-## M2.2 批次上传
+## M2.3 批次上传与明细整窗替换
 
-`POST /api/v1/sync/batches` 已按 M2.1 契约开放，沿用 Flyway V2 的五张表。
+`POST /api/v1/sync/batches` 沿用 M2.1 的请求和响应结构，Flyway V3 为心率样本增加软删除时间。
 每批在一个事务中处理，校验或写库失败时整批回滚，包括批次记录和已更新的版本。
-下文约定的跳过属于正常结果，同批其他有效范围仍可应用。只写入明确上传的记录，不做整窗差集删除。
+下文约定的跳过属于正常结果，同批其他有效范围仍可应用。
 
 | 表 | 唯一键 | 用途 |
 | --- | --- | --- |
@@ -14,7 +14,7 @@
 | `sleep_session` | `user_id, source, record_key` | 整段睡眠的起止时间与可空的分期时长 |
 | `heart_rate_sample` | `user_id, source, sample_at` | 带时间的心率样本，保留夜间明细 |
 
-五张表均通过 `user_id` 引用 `sys_user.id`。日指标和睡眠用 `deleted_at` 软删除，
+五张表均通过 `user_id` 引用 `sys_user.id`。日指标、睡眠和心率样本均有 `deleted_at`，
 正常查询只取 `deleted_at IS NULL`。软删除保留唯一键，恢复时更新原行。
 
 ### 请求
@@ -103,7 +103,7 @@
 | `hr_avg` | 平均心率 | `bpm` |
 | `hr_max` | 最高心率 | `bpm` |
 
-以下两个 `metric` 表示明细范围，成功时可有多条记录，不能作为日指标写入。
+以下两个 `metric` 表示明细范围。客户端应上传窗口内的完整集合，只有增量或读取不完整时应标记 `PARTIAL`。
 
 - `sleep_session` 以非空 `recordKey` 区分记录，`startAt < endAt`。
   按 `endAt` 所在本地日期归属，跨午夜保留完整起止时间。`awakeSeconds`、`lightSeconds`、
@@ -116,14 +116,26 @@
 
 | readStatus | records 和 dataUntil | 约定 |
 | --- | --- | --- |
-| `SUCCESS` | 有记录，上界必填 | 版本匹配后可接收，允许对同一时段的数据作修正 |
+| `SUCCESS` | 上界必填，日指标恰好一条，明细允许空数组 | 版本匹配后写入，非空明细做差集，空明细按 `EMPTY` 保护 |
 | `EMPTY` | 空数组，上界必填 | 已读取但无记录，保留原数据，连续空读也不自动删除 |
 | `NO_PERMISSION` | 空数组，`null` | 权限不足，保留原数据 |
 | `READ_FAILED` | 空数组，`null` | 读取失败，保留原数据 |
 | `PARTIAL` | 已读记录数组或 `[]`，上界为已确认的读取边界或 `null` | 读取不完整，跳过该范围，待完整重读 |
 
-未提供可靠上界时 `PARTIAL` 只传空数组。非 `SUCCESS` 范围不推进版本和覆盖时间。
-本版不根据缺失记录推断删除，也不把读取失败记为数值 0。
+未提供可靠上界时 `PARTIAL` 只传空数组。非 `SUCCESS` 范围不写入、不删除、不推进版本和覆盖时间。
+明细 `SUCCESS` 配合 `records: []` 同样受保护，`scopeResults` 返回 `status: SKIPPED`、`code: EMPTY`。
+
+### 明细整窗替换
+
+只有版本匹配的非空 `SUCCESS` 明细才会替换。范围限定为 JWT 用户、同一来源和指定的上海自然日，
+从当天零点与 `windowStart` 中较晚者开始（含），到 `dataUntil` 为止（不含）。未读时段和未提交的范围不做差集。
+
+- 睡眠按 `endAt` 归属窗口，以 `recordKey` 比对。心率按 `sampleAt` 的实际时刻比对，等价偏移量视为同一键。
+- 先写入或恢复本批已接收的记录，再将窗口内仍有效、但本次缺失的明细置为软删除。已删除的记录不会重复计数。
+- 日指标只按唯一键写入或恢复。版本冲突的范围不执行写入和差集删除。
+
+例如，同一天已有夜间睡眠和午睡，完整重读只上传夜间睡眠时，午睡被软删除，`deleted` 增加 1。
+随后完整重读再次上传两条睡眠，午睡恢复，计入 `updated`。
 
 ### 响应
 
@@ -150,7 +162,7 @@
 - 已完成批次返回 HTTP 200。全部范围应用为 `SUCCESS`，部分应用为 `PARTIAL`，全部跳过为 `FAILED`。
   `PROCESSING` 仅用于数据库内部。`serverTime` 为本次响应的服务端时间。
 - 四个计数均按记录统计。新增、更新（含恢复）、软删除、跳过的记录分别计数。
-  空数组不增加 `skipped`，被跳过的范围仍返回结果。`deleted` 预留给明确的删除，本版为 0。
+  空数组不增加 `skipped`，被跳过的范围仍返回结果。`deleted` 是本批新软删除的明细条数。
 - `scopeResults` 与请求范围一一对应。每个 `APPLIED` 范围将版本加一。
   `SKIPPED` 的 `code` 为对应的读取状态或 `REVISION_CONFLICT`。版本不匹配时不写该范围，
   客户端按返回的服务端版本重新读取并用新批次提交。结果中的 `dataUntil` 为服务端已接收的上界。
@@ -160,14 +172,14 @@
   缺失或无效 JWT 返回 401，字段或窗口非法、`schemaVersion` 不支持时返回 400。
   写库失败返回 HTTP 500 和 `{"code":"BATCH_WRITE_FAILED"}`，可以用原批次原请求体重试。
 
-## M2.2 · 在 Ubuntu 虚拟机上更新服务
+## M2.3 · 在 Ubuntu 虚拟机上更新服务
 
 以下命令在 Ubuntu 虚拟机的 Bash 中执行。使用 Docker Engine 和
 Compose v2，虚拟机需能访问 GitHub、Docker Hub 和 Maven Central。
 JDK 21 和 Maven 在构建容器内运行，无需在虚拟机安装。
 
-已完成 M2.1 的用户保留原目录、`.env` 和 PostgreSQL 卷。执行第 2 步的更新命令后，
-直接运行 `docker compose up -d --build`，按第 4 步检查健康状态。数据库版本仍为 V2。
+已完成 M2.2 的用户保留原目录、`.env` 和 PostgreSQL 卷。执行第 2 步的更新命令后，
+直接运行 `docker compose up -d --build`，按第 4 步检查健康状态。Flyway 自动升级到 V3，原有心率样本仍有效。
 批次上传的[集成测试](backend/README.md#本地集成测试)使用独立临时数据库，不会改动虚拟机中的健康数据。
 
 ### 1. 检查环境和端口
@@ -278,6 +290,9 @@ check_schema() {
   docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U health_app -d health_app <<'SQL'
 SHOW server_version;
 SELECT version, success FROM flyway_schema_history ORDER BY installed_rank;
+SELECT table_name, column_name, data_type, is_nullable FROM information_schema.columns
+WHERE table_schema = 'public' AND table_name IN ('sleep_session', 'heart_rate_sample')
+  AND column_name = 'deleted_at';
 SELECT id, username, timezone, created_at, updated_at,
        password_hash LIKE '$2%' AND length(password_hash) = 60 AS bcrypt_format
 FROM sys_user;
@@ -293,7 +308,8 @@ SQL
 check_schema
 ```
 
-预期 PostgreSQL 为 16.x，版本 1、2 各有一条成功记录。五张同步表的主键与上方表格一致。
+预期 PostgreSQL 为 16.x，版本 1、2、3 各有一条成功记录。两张明细表均有可空的 `deleted_at`。
+五张同步表的主键与上方表格一致。
 首次初始化仅有一名用户 `owner`，时区为
 `Asia/Shanghai`，`bcrypt_format` 为 `t`。首次登录前令牌数为 0。两表各有主键，
 `username` 和 `token_hash` 分别唯一，`user_id` 引用 `sys_user(id)`。

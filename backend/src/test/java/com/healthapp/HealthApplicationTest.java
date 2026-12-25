@@ -72,7 +72,7 @@ class HealthApplicationTest extends PostgresTestSupport {
                 assertThat(jdbc.queryForList("SELECT password_hash FROM sys_user", String.class)).containsExactly(hash);
                 assertThat(jdbc.queryForList(
                         "SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank", String.class))
-                        .containsExactly("1", "2");
+                        .containsExactly("1", "2", "3");
             }
         }
     }

@@ -4,6 +4,8 @@ import com.healthapp.sync.SyncBatch.Scope;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
+import java.time.ZoneOffset;
+
 @Repository
 class SyncRecords {
 
@@ -40,7 +42,7 @@ class SyncRecords {
                         INSERT INTO heart_rate_sample (user_id, source, sample_at, bpm)
                         SELECT ?, ?, "sampleAt", bpm
                         FROM jsonb_to_recordset(?::jsonb) AS r("sampleAt" timestamptz, bpm integer)
-                        ON CONFLICT (user_id, source, sample_at) DO UPDATE SET bpm = EXCLUDED.bpm
+                        ON CONFLICT (user_id, source, sample_at) DO UPDATE SET bpm = EXCLUDED.bpm, deleted_at = NULL
                         RETURNING user_id, source, sample_at
                     )
                     SELECT count(*) FROM written JOIN heart_rate_sample USING (user_id, source, sample_at)
@@ -60,5 +62,38 @@ class SyncRecords {
                         row.get("value").decimalValue(), row.get("unit").textValue());
             }
         };
+    }
+
+    int softDeleteMissing(long user, String source, Scope scope) {
+        // 空集合会使 NOT EXISTS 对整窗成立，禁止用它执行差集更新。
+        if (scope.records().isEmpty() || !scope.readStatus().equals("SUCCESS")) {
+            return 0;
+        }
+        String sql = switch (scope.metric()) {
+            case "sleep_session" -> """
+                    UPDATE sleep_session s SET deleted_at = statement_timestamp()
+                    WHERE s.user_id = ? AND s.source = ? AND s.deleted_at IS NULL
+                      AND s.end_at >= ? AND s.end_at < ?
+                      AND NOT EXISTS (
+                          SELECT 1 FROM jsonb_to_recordset(?::jsonb) AS r("recordKey" text)
+                          WHERE r."recordKey" = s.record_key
+                      )
+                    """;
+            case "heart_rate_sample" -> """
+                    UPDATE heart_rate_sample h SET deleted_at = statement_timestamp()
+                    WHERE h.user_id = ? AND h.source = ? AND h.deleted_at IS NULL
+                      AND h.sample_at >= ? AND h.sample_at < ?
+                      AND NOT EXISTS (
+                          SELECT 1 FROM jsonb_to_recordset(?::jsonb) AS r("sampleAt" timestamptz)
+                          WHERE r."sampleAt" = h.sample_at
+                      )
+                    """;
+            default -> null;
+        };
+        if (sql == null) {
+            return 0;
+        }
+        return jdbc.update(sql, user, source, scope.windowStart().atOffset(ZoneOffset.UTC),
+                scope.dataUntil().atOffset(ZoneOffset.UTC), scope.records().toString());
     }
 }

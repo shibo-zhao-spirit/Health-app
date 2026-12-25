@@ -28,7 +28,7 @@ record SyncBatch(String source, List<Scope> scopes) {
     private static final Set<String> SAMPLE_FIELDS = Set.of("sampleAt", "bpm");
 
     record Scope(LocalDate date, String metric, String readStatus, long baseRevision,
-                 Instant dataUntil, JsonNode records) {}
+                 Instant windowStart, Instant dataUntil, JsonNode records) {}
     private record ScopeKey(LocalDate date, String metric) {}
     static class Invalid extends RuntimeException {}
 
@@ -92,7 +92,14 @@ record SyncBatch(String source, List<Scope> scopes) {
             require(until.isAfter(lower) && !until.isAfter(upper));
         }
         switch (status) {
-            case "SUCCESS" -> require(until != null && !records.isEmpty());
+            case "SUCCESS" -> {
+                require(until != null);
+                if (records.isEmpty()) {
+                    require(!UNITS.containsKey(metric));
+                    // 明细完整空读与 EMPTY 共用保护逻辑，不推进服务端窗口。
+                    status = "EMPTY";
+                }
+            }
             case "EMPTY" -> require(until != null && records.isEmpty());
             case "NO_PERMISSION", "READ_FAILED" -> require(until == null && records.isEmpty());
             case "PARTIAL" -> require(until != null || records.isEmpty());
@@ -102,7 +109,7 @@ record SyncBatch(String source, List<Scope> scopes) {
         if (!records.isEmpty()) {
             validateRecords(metric, records, lower, until);
         }
-        return new Scope(date, metric, status, base, until, records);
+        return new Scope(date, metric, status, base, lower, until, records);
     }
 
     private static void validateRecords(String metric, JsonNode records, Instant lower, Instant until) {

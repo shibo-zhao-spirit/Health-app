@@ -28,9 +28,17 @@ class SyncSchemaTest extends PostgresTestSupport {
                 VALUES (?, 'existing-token-hash', now() + interval '1 day')
                 """, owner);
 
+        Flyway.configure().dataSource(db).target("2").load().migrate();
+        jdbc.update("""
+                INSERT INTO heart_rate_sample (user_id, source, sample_at, bpm)
+                VALUES (?, 'before-v3', '2026-01-01T02:00:00+08:00', 61)
+                """, owner);
         var flyway = Flyway.configure().dataSource(db).load();
         assertThat(flyway.migrate().migrationsExecuted).isEqualTo(1);
         flyway.validate();
+        assertThat(jdbc.queryForObject("""
+                SELECT bpm FROM heart_rate_sample WHERE user_id = ? AND source = 'before-v3' AND deleted_at IS NULL
+                """, Integer.class, owner)).isEqualTo(61);
         assertThat(jdbc.queryForObject("""
                 SELECT username FROM sys_user JOIN refresh_token ON sys_user.id = refresh_token.user_id
                 WHERE token_hash = 'existing-token-hash'

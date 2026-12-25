@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.UUID;
 
 @Service
@@ -47,7 +48,8 @@ class SyncService {
         // 同一用户的上传串行执行，覆盖尚无窗口行的首次写入，也避免多范围逆序加锁。
         jdbc.queryForObject("SELECT id FROM sys_user WHERE id = ? FOR NO KEY UPDATE", Long.class, user);
         var results = json.createArrayNode();
-        int applied = 0, inserted = 0, updated = 0, skipped = 0;
+        var applied = new ArrayList<Scope>();
+        int inserted = 0, updated = 0, skipped = 0;
         for (Scope scope : batch.scopes()) {
             Window window = currentWindow(user, batch.source(), scope);
             var result = results.addObject().put("date", scope.date().toString()).put("metric", scope.metric());
@@ -58,7 +60,7 @@ class SyncService {
                 updated += existing;
                 window = advanceWindow(user, batch.source(), scope);
                 result.put("status", "APPLIED");
-                applied++;
+                applied.add(scope);
             } else {
                 result.put("status", "SKIPPED").put("code", complete ? "REVISION_CONFLICT" : scope.readStatus());
                 skipped += scope.records().size();
@@ -68,12 +70,17 @@ class SyncService {
                     DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(window.until().atZone(SyncBatch.ZONE)));
         }
 
-        String status = applied == results.size() ? "SUCCESS" : applied == 0 ? "FAILED" : "PARTIAL";
+        // 先完成所有 UPSERT，睡眠结束时间跨日修正时，旧日期的差集不会把迁移的记录计作删除。
+        int deleted = 0;
+        for (Scope scope : applied) {
+            deleted += records.softDeleteMissing(user, batch.source(), scope);
+        }
+        String status = applied.size() == results.size() ? "SUCCESS" : applied.isEmpty() ? "FAILED" : "PARTIAL";
         jdbc.update("""
-                UPDATE sync_batch SET status = ?, inserted = ?, updated = ?, skipped = ?, scope_results = ?::jsonb
+                UPDATE sync_batch SET status = ?, inserted = ?, updated = ?, deleted = ?, skipped = ?, scope_results = ?::jsonb
                 WHERE batch_id = ? AND user_id = ?
-                """, status, inserted, updated, skipped, results.toString(), id, user);
-        return new Result(status, false, inserted, updated, 0, skipped, results, Instant.now());
+                """, status, inserted, updated, deleted, skipped, results.toString(), id, user);
+        return new Result(status, false, inserted, updated, deleted, skipped, results, Instant.now());
     }
 
     private Result replay(long user, UUID id, String hash) {

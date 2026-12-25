@@ -1,4 +1,4 @@
-# 健康管理后端 · M2.2
+# 健康管理后端 · M2.3
 
 `POST /api/v1/sync/batches` 的同步表、请求和响应见[项目 README](../README.md)。
 部署请按项目 README 中的虚拟机 Docker Compose 步骤执行。以下是可选的 Windows 开发检查，
@@ -34,7 +34,8 @@ mvn -f backend/pom.xml clean verify
 
 测试通过 Zonky 在本机随机端口启动临时 PostgreSQL 16.16，分别以 `dev` 和 `prod` 启动应用并请求
 `/actuator/health`。覆盖 Flyway 首次及重复迁移、账号初始化、BCrypt 校验、唯一约束和外键。
-同步表测试从带用户和令牌的 V1 库升级到 V2，覆盖五张表的唯一键、来源和用户隔离、日指标类型与单位、
+同步表测试从带用户和令牌的 V1 库升级到 V2，写入心率样本后升级到 V3，验证旧样本仍有效。
+覆盖五张表的唯一键、来源和用户隔离、日指标类型与单位、
 软删除和恢复、分期未知值以及同一采样时刻的时区换算。
 鉴权测试通过 HTTP 覆盖登录、统一报错、限流、哈希存储、令牌过期与篡改、轮换、吊销和用户隔离。
 还会并发刷新同一令牌并模拟签发失败，检查事务回滚。无效初始密码或 JWT 密钥会触发预期的启动失败日志，
@@ -43,10 +44,11 @@ mvn -f backend/pom.xml clean verify
 
 批次上传测试使用 HTTP 登录取得 JWT，上传后直接查询 PostgreSQL 核对数据和窗口。
 覆盖原始字节幂等、并发重试与版本竞争、修正和恢复、连续空读、权限撤销、部分读取、
-身份与来源隔离。回滚测试让第二个范围触发约束异常，检查首个范围和批次一起回滚后原请求可重试。
+身份与来源隔离。明细替换验证睡眠和心率的差集软删除、恢复、重复计数保护、跨日修正、时间边界、
+空数组和版本冲突保护。回滚测试分别在写入和差集删除时让第二个范围触发约束异常，检查整批回滚后原请求可重试。
 单独运行这组测试可执行 `mvn -f backend/pom.xml -Dtest=SyncIntegrationTest test`。
 
-全量预期结果为 `Tests run: 28, Failures: 0, Errors: 0, Skipped: 0` 和 `BUILD SUCCESS`。
+全量预期结果为 `Tests run: 33, Failures: 0, Errors: 0, Skipped: 0` 和 `BUILD SUCCESS`。
 
 ## 连接已有 PostgreSQL
 
