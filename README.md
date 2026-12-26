@@ -2,8 +2,8 @@
 
 ## M3.1 训练记录后端
 
-Flyway V4 新建 `exercise`、`training_session` 和 `training_set`，预置 23 个动作。
-支持推、拉、腿腹和休息记录，按日期范围查询，也能查上次同类型训练的各组重量。
+Flyway V4 新建 `exercise`、`training_session` 和 `training_set`，V5 将动作补齐至 27 个并收紧训练组数值范围。
+支持推、拉、腿腹和休息记录，按日期范围查询，也能查上次同类型训练的各组重量及单日各部位正式组训练量。
 请求示例与校验规则见[训练记录接口](backend/README.md#训练记录)。
 
 ## M2.3 批次上传与明细整窗替换
@@ -185,7 +185,7 @@ Compose v2，虚拟机需能访问 GitHub、Docker Hub 和 Maven Central。
 JDK 21 和 Maven 在构建容器内运行，无需在虚拟机安装。
 
 已有部署保留原目录、`.env` 和 PostgreSQL 卷。执行第 2 步的更新命令后，
-直接运行 `docker compose up -d --build`，按第 4 步检查健康状态。Flyway 自动升级到 V4，V4 只新增训练表、索引和动作数据。
+直接运行 `docker compose up -d --build`，按第 4 步检查健康状态。Flyway 自动升级到 V5，V4 和 V5 仅涉及训练表。
 后端[集成测试](backend/README.md#本地集成测试)使用独立临时数据库，不会改动虚拟机中的健康数据。
 
 ### 1. 检查环境和端口
@@ -316,8 +316,8 @@ SQL
 check_schema
 ```
 
-预期 PostgreSQL 为 16.x，版本 1 至 4 各有一条成功记录。预置动作含 `push` 8 个、`pull` 6 个、
-`legs` 7 个和 `abs` 2 个。两张同步明细表均有可空的 `deleted_at`。
+预期 PostgreSQL 为 16.x，版本 1 至 5 各有一条成功记录。预置动作含 `push` 8 个、`pull` 6 个、
+`legs` 7 个和 `abs` 6 个。两张同步明细表均有可空的 `deleted_at`。
 五张同步表的主键与上方表格一致。
 首次初始化仅有一名用户 `owner`，时区为
 `Asia/Shanghai`，`bcrypt_format` 为 `t`。首次登录前令牌数为 0。两表各有主键，

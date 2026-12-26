@@ -48,8 +48,14 @@ class TrainingController {
     }
 
     @GetMapping("/exercises")
-    List<TrainingService.Exercise> exercises() {
-        return service.exercises();
+    List<TrainingService.Exercise> exercises(@RequestParam(required = false) String bodyPart) {
+        return service.exercises(bodyPart);
+    }
+
+    @GetMapping("/training/summary")
+    TrainingService.DailySummary summary(@AuthenticationPrincipal Jwt jwt,
+                                         @RequestParam @DateTimeFormat(iso = DATE) LocalDate date) {
+        return service.summary(Long.parseLong(jwt.getSubject()), date);
     }
 
     @PostMapping(value = SESSIONS, consumes = MediaType.APPLICATION_JSON_VALUE)

@@ -22,9 +22,9 @@ record TrainingSession(@JsonProperty(access = JsonProperty.Access.READ_ONLY) Lon
     record TrainingSet(long exerciseId, int setOrder, BigDecimal weightKg, int reps, int rir, boolean warmup) {
         void validate() {
             require(exerciseId > 0 && setOrder > 0);
-            require(weightKg != null && weightKg.signum() >= 0 && weightKg.compareTo(BigDecimal.valueOf(1000)) <= 0
+            require(weightKg != null && weightKg.signum() >= 0 && weightKg.compareTo(BigDecimal.valueOf(500)) <= 0
                     && weightKg.stripTrailingZeros().scale() <= 2);
-            require(reps >= 1 && reps <= 1000 && rir >= 0 && rir <= 5);
+            require(reps >= 1 && reps <= 100 && rir >= 0 && rir <= 5);
         }
     }
 
@@ -39,6 +39,7 @@ record TrainingSession(@JsonProperty(access = JsonProperty.Access.READ_ONLY) Lon
     void validate() {
         checkType(type);
         checkDate(date);
+        require(!date.isAfter(LocalDate.now(ZONE)));
         require(notes == null || !notes.contains("\0"));
         if (startAt != null || endAt != null) {
             require(startAt != null && endAt != null && endAt.isAfter(startAt));

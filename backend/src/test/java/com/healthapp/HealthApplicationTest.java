@@ -73,7 +73,7 @@ class HealthApplicationTest extends PostgresTestSupport {
                 assertThat(jdbc.queryForList("SELECT password_hash FROM sys_user", String.class)).containsExactly(hash);
                 assertThat(jdbc.queryForList(
                         "SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank", String.class))
-                        .containsExactly("1", "2", "3", "4");
+                        .containsExactly("1", "2", "3", "4", "5");
             }
         }
     }
@@ -93,11 +93,11 @@ class HealthApplicationTest extends PostgresTestSupport {
         assertThat(before).hasSize(7);
 
         var flyway = Flyway.configure().dataSource(db).load();
-        assertThat(flyway.migrate().migrationsExecuted).isOne();
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(2);
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         flyway.validate();
         assertThat(jdbc.queryForList(week)).isEqualTo(before);
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM exercise", Integer.class)).isEqualTo(23);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM exercise", Integer.class)).isEqualTo(27);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM training_session", Integer.class)).isZero();
     }
 

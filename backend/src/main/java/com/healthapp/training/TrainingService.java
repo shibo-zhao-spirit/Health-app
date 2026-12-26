@@ -5,15 +5,19 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 @Service
 class TrainingService {
 
+    private static final List<String> BODY_PARTS = List.of("push", "pull", "legs", "abs");
     private final JdbcTemplate jdbc;
 
     TrainingService(JdbcTemplate jdbc) {
@@ -22,10 +26,41 @@ class TrainingService {
 
     record Exercise(long id, String name, String bodyPart, String equipmentType) {}
 
-    List<Exercise> exercises() {
-        return jdbc.query("SELECT id, name, body_part, equipment_type FROM exercise ORDER BY id",
+    List<Exercise> exercises(String bodyPart) {
+        TrainingSession.require(bodyPart == null || BODY_PARTS.contains(bodyPart));
+        return jdbc.query("""
+                SELECT id, name, body_part, equipment_type FROM exercise
+                WHERE body_part = COALESCE(?, body_part) ORDER BY id
+                """,
                 (rs, row) -> new Exercise(rs.getLong("id"), rs.getString("name"),
-                        rs.getString("body_part"), rs.getString("equipment_type")));
+                        rs.getString("body_part"), rs.getString("equipment_type")), bodyPart);
+    }
+
+    record Load(long workingSets, BigDecimal volumeKg) {}
+    record DailySummary(LocalDate date, long workingSets, BigDecimal volumeKg, Map<String, Load> byBodyPart) {}
+
+    DailySummary summary(long user, LocalDate date) {
+        TrainingSession.checkDate(date);
+        return jdbc.query("""
+                SELECT e.body_part, count(*) AS working_sets, sum(t.weight_kg * t.reps) AS volume_kg
+                FROM training_session s
+                JOIN training_set t ON t.session_id = s.id
+                JOIN exercise e ON e.id = t.exercise_id
+                WHERE s.user_id = ? AND s.date = ? AND NOT t.warmup
+                GROUP BY e.body_part
+                """, rs -> {
+            var parts = new LinkedHashMap<String, Load>();
+            BODY_PARTS.forEach(part -> parts.put(part, new Load(0, BigDecimal.ZERO)));
+            long count = 0;
+            var volume = BigDecimal.ZERO;
+            while (rs.next()) {
+                var load = new Load(rs.getLong("working_sets"), rs.getBigDecimal("volume_kg"));
+                parts.put(rs.getString("body_part"), load);
+                count += load.workingSets();
+                volume = volume.add(load.volumeKg());
+            }
+            return new DailySummary(date, count, volume, parts);
+        }, user, date);
     }
 
     @Transactional

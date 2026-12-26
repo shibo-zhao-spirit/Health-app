@@ -35,7 +35,7 @@ class SyncSchemaTest extends PostgresTestSupport {
                 """, owner);
         Flyway.configure().dataSource(db).target("3").load().migrate();
         var flyway = Flyway.configure().dataSource(db).load();
-        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(1);
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(2);
         flyway.validate();
         assertThat(jdbc.queryForObject("""
                 SELECT bpm FROM heart_rate_sample WHERE user_id = ? AND source = 'before-v3' AND deleted_at IS NULL

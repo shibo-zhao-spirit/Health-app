@@ -32,13 +32,14 @@ refresh token 由 32 字节随机数生成，数据库只存 SHA-256 摘要，�
 
 | 请求 | 成功响应 |
 | --- | --- |
-| `GET /exercises` | 200，动作数组，每项含 `id`、`name`、`bodyPart`、`equipmentType` |
+| `GET /exercises` | 200，动作数组，每项含 `id`、`name`、`bodyPart`、`equipmentType`。可选 `?bodyPart=legs`，支持 `push`、`pull`、`legs`、`abs` |
 | `POST /training/sessions` | 201，返回新记录及全部组 |
 | `GET /training/sessions/{id}` | 200，返回单条记录及全部组 |
 | `PUT /training/sessions/{id}` | 200，整体替换记录及全部组，保留原 ID |
 | `DELETE /training/sessions/{id}` | 204，同时删除所属组 |
 | `GET /training/sessions?from=2026-12-01&to=2026-12-07` | 200，含首尾日期的记录数组，无记录返回 `[]` |
 | `GET /training/sessions/latest?type=legs_abs&before=2026-12-07` | 200，返回指定日期之前最近一次同类型记录及全部组。省略 `before` 时包含所有日期 |
+| `GET /training/summary?date=2026-12-03` | 200，返回当天正式组总组数、总容量和各部位明细 |
 
 创建和替换共用请求格式。下例的动作 ID 对应 V4 初始动作库的腿举和器械卷腹，实际使用时从动作列表获取 ID。
 
@@ -59,14 +60,31 @@ refresh token 由 32 字节随机数生成，数据库只存 SHA-256 摘要，�
 
 - `type` 为 `push`、`pull`、`legs_abs` 或 `rest`。推、拉各选对应部位，腿腹同一次，可选 `legs` 和 `abs`。
   训练至少有一组。休息日传空数组，例如 `{"date":"2026-12-04","type":"rest","sets":[]}`。
-- `date` 为上海自然日。开始和结束时间可一起省略，填写时用带时区偏移或 Z 的 ISO 8601 时间，精度最多微秒。
+- `date` 为上海自然日，创建和修改均不能填未来日期。开始和结束时间可一起省略，填写时用带时区偏移或 Z 的 ISO 8601 时间，精度最多微秒。
   开始时间换算成上海日期后须与 `date` 相同，结束时间须晚于开始时间，允许跨午夜。`notes` 可省略。
 - 每组字段均必填。`setOrder` 为整次训练内唯一的正整数，返回时按升序排列。
-  `weightKg` 为 0–1000 千克，最多两位小数。`reps` 为 1–1000 的整数，`rir` 为 0–5 的整数。
+  `weightKg` 为 0–500 千克，最多两位小数。`reps` 为 1–100 的整数，`rir` 为 0–5 的整数。
   `warmup` 用布尔值区分热身组和正式组。下次训练可按 `exerciseId` 找到上次各组的重量和次数。
 - 返回记录多一个服务端生成的 `id`。列表和最近一次查询都按日期、开始时间、ID 依次倒序，同日未填时间的排在最后。
   创建和替换在事务中执行，任意一组失败会回滚整次写入。
 - 参数非法返回 400，JWT 缺失或失效返回 401。记录不存在、属于其他用户或查不到上次训练均返回 404。
+
+单日汇总按本人的训练日期合并当天所有记录，排除热身组。`workingSets` 为正式组数，`volumeKg` 为各正式组重量乘次数之和。
+腿腹合练按动作部位分别累计。休息日和无记录日期各项均为 0。若当天只保存了上面的示例，汇总如下。
+
+```json
+{
+  "date": "2026-12-03",
+  "workingSets": 2,
+  "volumeKg": 910,
+  "byBodyPart": {
+    "push": {"workingSets": 0, "volumeKg": 0},
+    "pull": {"workingSets": 0, "volumeKg": 0},
+    "legs": {"workingSets": 1, "volumeKg": 660},
+    "abs": {"workingSets": 1, "volumeKg": 250}
+  }
+}
+```
 
 ## 本地集成测试
 
@@ -91,10 +109,10 @@ mvn -f backend/pom.xml clean verify
 单独运行这组测试可执行 `mvn -f backend/pom.xml -Dtest=SyncIntegrationTest test`。
 
 训练测试使用真实 HTTP 请求覆盖动作库、增删改查、腿腹合练、休息日、日期范围、同类型最近一次查询、
-跨用户隔离、数值边界与事务回滚。迁移测试在 V3 临时库中写入 7 天模拟步数，验证升级 V4 后原值不变且动作只预置一次。
+跨用户隔离、数值边界、未来日期、动作筛选、单日分部位汇总与事务回滚。迁移测试在 V3 临时库中写入 7 天模拟步数，验证升级 V5 后原值不变且动作只预置一次。
 单独运行训练接口测试可执行 `mvn -f backend/pom.xml -Dtest=TrainingIntegrationTest test`。
 
-全量预期结果为 `Tests run: 41, Failures: 0, Errors: 0, Skipped: 0` 和 `BUILD SUCCESS`。
+全量预期结果为 `Tests run: 44, Failures: 0, Errors: 0, Skipped: 0` 和 `BUILD SUCCESS`。
 
 ## 连接已有 PostgreSQL
 
