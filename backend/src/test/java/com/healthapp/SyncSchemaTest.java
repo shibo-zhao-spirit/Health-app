@@ -33,6 +33,7 @@ class SyncSchemaTest extends PostgresTestSupport {
                 INSERT INTO heart_rate_sample (user_id, source, sample_at, bpm)
                 VALUES (?, 'before-v3', '2026-01-01T02:00:00+08:00', 61)
                 """, owner);
+        Flyway.configure().dataSource(db).target("3").load().migrate();
         var flyway = Flyway.configure().dataSource(db).load();
         assertThat(flyway.migrate().migrationsExecuted).isEqualTo(1);
         flyway.validate();

@@ -1,4 +1,4 @@
-# 健康管理后端 · M2.3
+# 健康管理后端 · M3.1
 
 `POST /api/v1/sync/batches` 的同步表、请求和响应见[项目 README](../README.md)。
 部署请按项目 README 中的虚拟机 Docker Compose 步骤执行。以下是可选的 Windows 开发检查，
@@ -26,6 +26,48 @@ refresh token 由 32 字节随机数生成，数据库只存 SHA-256 摘要，�
 按直连 IP 在单个后端进程内限流，每 60 秒最多 10 次登录尝试，含成功请求。
 超限返回 429 和 `Retry-After: 60`，重启会清空计数。请勿在日志中记录密码或令牌。
 
+## 训练记录
+
+以下路径均以 `/api/v1` 开头，需携带 Bearer JWT。动作库由所有登录用户共享，训练记录仅本人可见。
+
+| 请求 | 成功响应 |
+| --- | --- |
+| `GET /exercises` | 200，动作数组，每项含 `id`、`name`、`bodyPart`、`equipmentType` |
+| `POST /training/sessions` | 201，返回新记录及全部组 |
+| `GET /training/sessions/{id}` | 200，返回单条记录及全部组 |
+| `PUT /training/sessions/{id}` | 200，整体替换记录及全部组，保留原 ID |
+| `DELETE /training/sessions/{id}` | 204，同时删除所属组 |
+| `GET /training/sessions?from=2026-12-01&to=2026-12-07` | 200，含首尾日期的记录数组，无记录返回 `[]` |
+| `GET /training/sessions/latest?type=legs_abs&before=2026-12-07` | 200，返回指定日期之前最近一次同类型记录及全部组。省略 `before` 时包含所有日期 |
+
+创建和替换共用请求格式。下例的动作 ID 对应 V4 初始动作库的腿举和器械卷腹，实际使用时从动作列表获取 ID。
+
+```json
+{
+  "date": "2026-12-03",
+  "type": "legs_abs",
+  "startAt": "2026-12-03T18:00:00+08:00",
+  "endAt": "2026-12-03T19:00:00+08:00",
+  "notes": "腿腹",
+  "sets": [
+    {"exerciseId": 18, "setOrder": 1, "weightKg": 40, "reps": 12, "rir": 5, "warmup": true},
+    {"exerciseId": 18, "setOrder": 2, "weightKg": 82.5, "reps": 8, "rir": 2, "warmup": false},
+    {"exerciseId": 22, "setOrder": 3, "weightKg": 25, "reps": 10, "rir": 1, "warmup": false}
+  ]
+}
+```
+
+- `type` 为 `push`、`pull`、`legs_abs` 或 `rest`。推、拉各选对应部位，腿腹同一次，可选 `legs` 和 `abs`。
+  训练至少有一组。休息日传空数组，例如 `{"date":"2026-12-04","type":"rest","sets":[]}`。
+- `date` 为上海自然日。开始和结束时间可一起省略，填写时用带时区偏移或 Z 的 ISO 8601 时间，精度最多微秒。
+  开始时间换算成上海日期后须与 `date` 相同，结束时间须晚于开始时间，允许跨午夜。`notes` 可省略。
+- 每组字段均必填。`setOrder` 为整次训练内唯一的正整数，返回时按升序排列。
+  `weightKg` 为 0–1000 千克，最多两位小数。`reps` 为 1–1000 的整数，`rir` 为 0–5 的整数。
+  `warmup` 用布尔值区分热身组和正式组。下次训练可按 `exerciseId` 找到上次各组的重量和次数。
+- 返回记录多一个服务端生成的 `id`。列表和最近一次查询都按日期、开始时间、ID 依次倒序，同日未填时间的排在最后。
+  创建和替换在事务中执行，任意一组失败会回滚整次写入。
+- 参数非法返回 400，JWT 缺失或失效返回 401。记录不存在、属于其他用户或查不到上次训练均返回 404。
+
 ## 本地集成测试
 
 ```powershell
@@ -48,7 +90,11 @@ mvn -f backend/pom.xml clean verify
 空数组和版本冲突保护。回滚测试分别在写入和差集删除时让第二个范围触发约束异常，检查整批回滚后原请求可重试。
 单独运行这组测试可执行 `mvn -f backend/pom.xml -Dtest=SyncIntegrationTest test`。
 
-全量预期结果为 `Tests run: 33, Failures: 0, Errors: 0, Skipped: 0` 和 `BUILD SUCCESS`。
+训练测试使用真实 HTTP 请求覆盖动作库、增删改查、腿腹合练、休息日、日期范围、同类型最近一次查询、
+跨用户隔离、数值边界与事务回滚。迁移测试在 V3 临时库中写入 7 天模拟步数，验证升级 V4 后原值不变且动作只预置一次。
+单独运行训练接口测试可执行 `mvn -f backend/pom.xml -Dtest=TrainingIntegrationTest test`。
+
+全量预期结果为 `Tests run: 41, Failures: 0, Errors: 0, Skipped: 0` 和 `BUILD SUCCESS`。
 
 ## 连接已有 PostgreSQL
 

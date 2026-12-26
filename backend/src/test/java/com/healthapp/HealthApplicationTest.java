@@ -33,7 +33,8 @@ class HealthApplicationTest extends PostgresTestSupport {
             assertThat(jdbc.queryForObject("SHOW server_version", String.class)).startsWith("16.");
             assertThat(jdbc.queryForList("SELECT tablename FROM pg_tables WHERE schemaname = 'public'", String.class))
                     .containsExactlyInAnyOrder("sys_user", "refresh_token", "flyway_schema_history",
-                            "sync_batch", "sync_window", "health_daily_metric", "sleep_session", "heart_rate_sample");
+                            "sync_batch", "sync_window", "health_daily_metric", "sleep_session", "heart_rate_sample",
+                            "exercise", "training_session", "training_set");
 
             int port = app.getWebServer().getPort();
             var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/actuator/health"))
@@ -72,9 +73,32 @@ class HealthApplicationTest extends PostgresTestSupport {
                 assertThat(jdbc.queryForList("SELECT password_hash FROM sys_user", String.class)).containsExactly(hash);
                 assertThat(jdbc.queryForList(
                         "SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank", String.class))
-                        .containsExactly("1", "2", "3");
+                        .containsExactly("1", "2", "3", "4");
             }
         }
+    }
+
+    @Test
+    void trainingMigrationPreservesSevenDaysOfExistingMetricsAndSeedsOnce() {
+        var db = postgres.getPostgresDatabase();
+        Flyway.configure().dataSource(db).target("3").load().migrate();
+        jdbc.update("INSERT INTO sys_user (username, password_hash) VALUES ('owner', 'test')");
+        jdbc.update("""
+                INSERT INTO health_daily_metric (user_id, date, metric_type, source, value, unit)
+                SELECT id, date '2026-12-01' + n, 'steps', 'test', 6000 + n, 'count'
+                FROM sys_user CROSS JOIN generate_series(0, 6) AS days(n)
+                """);
+        String week = "SELECT * FROM health_daily_metric ORDER BY date";
+        var before = jdbc.queryForList(week);
+        assertThat(before).hasSize(7);
+
+        var flyway = Flyway.configure().dataSource(db).load();
+        assertThat(flyway.migrate().migrationsExecuted).isOne();
+        assertThat(flyway.migrate().migrationsExecuted).isZero();
+        flyway.validate();
+        assertThat(jdbc.queryForList(week)).isEqualTo(before);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM exercise", Integer.class)).isEqualTo(23);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM training_session", Integer.class)).isZero();
     }
 
     @Test
