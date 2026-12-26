@@ -37,6 +37,7 @@ class TrainingEditor(initial: TrainingDraft, private val started: Instant? = nul
 }
 
 class TrainingModel(val owner: Account, private val host: SyncModel, pending: TrainingDraft?) {
+    val history = HistoryModel(this, host)
     var editor by mutableStateOf(pending?.let { TrainingEditor(it) })
         private set
     var catalog by mutableStateOf(emptyList<Exercise>())
@@ -58,11 +59,21 @@ class TrainingModel(val owner: Account, private val host: SyncModel, pending: Tr
         if (type == TrainingType.REST) save() else loadExercises()
     }
 
+    internal suspend fun ensureCatalog() {
+        if (catalog.isEmpty()) catalog = host.authenticated(owner) { pair, save -> exercises(pair, save) }
+    }
+
+    internal fun historyChanged() {
+        previous = null
+        referenceReady = false
+        notice = ""
+    }
+
     fun loadExercises() {
         val type = editor?.draft?.type ?: return
         if (editor?.draft?.endAt == null) failure = ""
         host.task("正在读取动作和上次训练…", { failure = it }) {
-            if (catalog.isEmpty()) catalog = host.authenticated(owner) { pair, save -> exercises(pair, save) }
+            ensureCatalog()
             previous = host.authenticated(owner) { pair, save -> latest(type, pair, save) }?.draft
             referenceReady = true
         }
@@ -82,6 +93,7 @@ class TrainingModel(val owner: Account, private val host: SyncModel, pending: Tr
             host.authenticated(owner) { pair, save -> createTraining(input, pair, save) }
             host.pendingTraining(owner, null)
             reset()
+            history.invalidate()
             notice = if (input.type == TrainingType.REST) "已保存休息日" else "已保存${input.type.label}训练 · ${input.sets.size} 组"
         }
     }
@@ -93,9 +105,7 @@ class TrainingModel(val owner: Account, private val host: SyncModel, pending: Tr
 
     private fun reset() {
         editor = null
-        previous = null
-        referenceReady = false
-        notice = ""
+        historyChanged()
         failure = ""
     }
 }

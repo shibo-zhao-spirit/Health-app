@@ -139,13 +139,15 @@ class TrainingService {
     }
 
     TrainingSession latest(long user, String type, LocalDate before) {
-        TrainingSession.checkType(type);
+        if (type != null) {
+            TrainingSession.checkType(type);
+        }
         if (before != null) {
             TrainingSession.checkDate(before);
         }
         // LIMIT 必须在关联训练组之前生效，保留最近一次训练的全部组。
         return one(sessions(user, """
-                AND type = ? AND date < COALESCE(?::date, 'infinity'::date)
+                AND type = COALESCE(?, type) AND date < COALESCE(?::date, 'infinity'::date)
                 ORDER BY date DESC, start_at DESC NULLS LAST, id DESC LIMIT 1
                 """, type, before));
     }

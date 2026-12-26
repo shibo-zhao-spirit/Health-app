@@ -2,6 +2,7 @@ package com.shibozhao.health.probe
 
 import java.io.IOException
 import java.net.Proxy
+import java.time.LocalDate
 import java.util.concurrent.TimeUnit
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -42,6 +43,7 @@ class SyncApi(address: String) {
     private val root = serverAddress(address) + "/api/v1"
 
     private companion object {
+        const val SESSIONS = "/training/sessions"
         val json = "application/json; charset=utf-8".toMediaType()
         val client = OkHttpClient.Builder()
             .followRedirects(false)
@@ -64,7 +66,7 @@ class SyncApi(address: String) {
             .build()
         return client.newCall(request).execute().use { response ->
             if (response.code != expected) throw HttpFailure(response.code)
-            requireNotNull(response.body).string()
+            if (expected == 204) "" else requireNotNull(response.body).string()
         }
     }
 
@@ -85,9 +87,10 @@ class SyncApi(address: String) {
     fun exercises(tokens: Tokens, saveRotated: (Tokens) -> Unit): List<Exercise> =
         parseExercises(JSONArray(authorized("/exercises", tokens, saveRotated)))
 
-    fun latest(type: TrainingType, tokens: Tokens, saveRotated: (Tokens) -> Unit): RecordedSession? {
+    fun latest(type: TrainingType?, tokens: Tokens, saveRotated: (Tokens) -> Unit): RecordedSession? {
+        val filter = type?.let { "?type=${it.code}" }.orEmpty()
         val body = try {
-            authorized("/training/sessions/latest?type=${type.code}", tokens, saveRotated)
+            authorized("$SESSIONS/latest$filter", tokens, saveRotated)
         } catch (e: HttpFailure) {
             if (e.status == 404) return null
             throw e
@@ -97,8 +100,28 @@ class SyncApi(address: String) {
 
     fun createTraining(draft: TrainingDraft, tokens: Tokens, saveRotated: (Tokens) -> Unit): RecordedSession {
         val bytes = draft.toJson().toString().toByteArray(Charsets.UTF_8)
-        val body = authorized("/training/sessions", tokens, saveRotated, "POST", bytes, expected = 201)
+        val body = authorized(SESSIONS, tokens, saveRotated, "POST", bytes, expected = 201)
         return parseSession(JSONObject(body))
+    }
+
+    fun trainingRange(
+        from: LocalDate, to: LocalDate, tokens: Tokens, saveRotated: (Tokens) -> Unit,
+    ): List<RecordedSession> {
+        require(from <= to)
+        val rows = JSONArray(authorized("$SESSIONS?from=$from&to=$to", tokens, saveRotated))
+        return List(rows.length()) { parseSession(rows.getJSONObject(it)) }
+    }
+
+    fun updateTraining(
+        id: Long, draft: TrainingDraft, tokens: Tokens, saveRotated: (Tokens) -> Unit,
+    ): RecordedSession {
+        val bytes = draft.toJson().toString().toByteArray(Charsets.UTF_8)
+        val body = authorized("$SESSIONS/$id", tokens, saveRotated, "PUT", bytes)
+        return parseSession(JSONObject(body)).also { require(it.id == id) }
+    }
+
+    fun deleteTraining(id: Long, tokens: Tokens, saveRotated: (Tokens) -> Unit) {
+        authorized("$SESSIONS/$id", tokens, saveRotated, "DELETE", expected = 204)
     }
 
     private fun authorized(

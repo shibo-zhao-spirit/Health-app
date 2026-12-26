@@ -1,5 +1,6 @@
 package com.shibozhao.health.probe
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -15,7 +16,14 @@ import kotlinx.coroutines.launch
 @Composable
 fun TrainingPage(model: TrainingModel, busy: Boolean, message: String) {
     val editor = model.editor
-    if (editor == null) {
+    val history = model.history
+    val today = trainingToday()
+    LaunchedEffect(today, history.requestedFor, busy, history.visible, editor) {
+        if (!busy && (editor == null || history.visible) && history.requestedFor != today) history.refresh()
+    }
+    if (history.visible) {
+        HistoryPage(model, busy, message)
+    } else if (editor == null) {
         TrainingHome(model, busy)
     } else {
         LaunchedEffect(editor) {
@@ -24,7 +32,7 @@ fun TrainingPage(model: TrainingModel, busy: Boolean, message: String) {
         TrainingForm(
             editor, model.catalog, busy, message, model.failure, model::reference,
             onReload = if (!model.referenceReady && editor.draft.type != TrainingType.REST) model::loadExercises else null,
-            onCancel = model::abandon, onSave = model::save,
+            onCancel = model::abandon, onSave = model::save, onHistory = history::open,
         )
     }
 }
@@ -32,17 +40,32 @@ fun TrainingPage(model: TrainingModel, busy: Boolean, message: String) {
 @Composable
 private fun TrainingHome(model: TrainingModel, busy: Boolean) {
     val colors = MaterialTheme.colorScheme
+    val history = model.history
     LazyColumn(
         Modifier.fillMaxSize(), contentPadding = PaddingValues(18.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item {
-            Text(trainingToday().toString() + "  ·  上海时间", color = colors.onSurfaceVariant)
-            Text("训练记录", style = MaterialTheme.typography.headlineMedium)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(trainingToday().toString() + "  ·  上海时间", color = colors.onSurfaceVariant)
+                    Text("训练记录", style = MaterialTheme.typography.headlineMedium)
+                }
+                OutlinedButton(onClick = history::open, enabled = !busy) { Text("训练历史") }
+            }
         }
         if (model.notice.isNotBlank()) item {
             Surface(shape = MaterialTheme.shapes.medium, color = colors.primaryContainer) {
                 Text(model.notice, Modifier.fillMaxWidth().padding(16.dp))
+            }
+        }
+        item {
+            when {
+                busy -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                history.failure.isNotBlank() -> TextButton(onClick = history::refresh) {
+                    Text("未能读取上次记录，点此重试")
+                }
+                history.rows != null -> CycleHint(history.latest)
             }
         }
         item { Text("今天练什么？", style = MaterialTheme.typography.titleMedium) }
@@ -77,6 +100,7 @@ private fun TrainingHome(model: TrainingModel, busy: Boolean) {
 fun TrainingForm(
     editor: TrainingEditor, catalog: List<Exercise>, busy: Boolean, progress: String, failure: String,
     reference: (Long) -> String?, onReload: (() -> Unit)?, onCancel: () -> Unit, onSave: () -> Unit,
+    onHistory: (() -> Unit)? = null, correcting: Boolean = false,
 ) {
     val draft = editor.draft
     val rest = draft.type == TrainingType.REST
@@ -84,6 +108,10 @@ fun TrainingForm(
     val names = remember(catalog) { catalog.associate { it.id to it.name } }
     var pick by remember(editor) { mutableStateOf(false) }
     var discard by remember(editor) { mutableStateOf(false) }
+    fun cancel() {
+        if (correcting || draft.sets.isNotEmpty()) discard = true else onCancel()
+    }
+    BackHandler(enabled = correcting && !discard && !pick) { if (!busy) cancel() }
     val focus = LocalFocusManager.current
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -115,9 +143,8 @@ fun TrainingForm(
                     Text("正式 ${draft.sets.size - warmups} 组   热身 $warmups 组", color = colors.onSurfaceVariant)
                 }
             }
-            TextButton(enabled = !busy, onClick = {
-                if (draft.sets.isEmpty()) onCancel() else discard = true
-            }) { Text("重选类型") }
+            if (onHistory != null) TextButton(enabled = !busy, onClick = onHistory) { Text("历史") }
+            TextButton(enabled = !busy, onClick = ::cancel) { Text(if (correcting) "取消修正" else "重选类型") }
         }
         if (busy) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -139,7 +166,7 @@ fun TrainingForm(
             }
         }
         if (!busy && onReload != null) {
-            TextButton(onClick = onReload) { Text("重新加载动作和上次训练") }
+            TextButton(onClick = onReload) { Text(if (correcting) "重新加载动作" else "重新加载动作和上次训练") }
         }
         val error = editor.error.ifBlank { failure }
         if (error.isNotBlank() && !busy) Text(error, color = colors.error)
@@ -150,7 +177,11 @@ fun TrainingForm(
             }
             Button(onClick = { focus.clearFocus(); onSave() }, enabled = !busy,
                 modifier = Modifier.weight(1f).heightIn(min = 56.dp)) {
-                Text(if (rest) "重试保存休息日" else "保存训练")
+                Text(when {
+                    correcting -> "保存修正"
+                    rest -> "重试保存休息日"
+                    else -> "保存训练"
+                })
             }
         }
     }

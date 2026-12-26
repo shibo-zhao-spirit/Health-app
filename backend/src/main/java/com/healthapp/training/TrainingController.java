@@ -88,7 +88,7 @@ class TrainingController {
     }
 
     @GetMapping(SESSIONS + "/latest")
-    TrainingSession latest(@AuthenticationPrincipal Jwt jwt, @RequestParam String type,
+    TrainingSession latest(@AuthenticationPrincipal Jwt jwt, @RequestParam(required = false) String type,
                            @RequestParam(required = false) @DateTimeFormat(iso = DATE) LocalDate before) {
         return service.latest(Long.parseLong(jwt.getSubject()), type, before);
     }

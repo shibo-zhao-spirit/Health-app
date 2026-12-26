@@ -28,7 +28,8 @@ class TrainingIntegrationTest extends PostgresTestSupport {
 
     private static final String SESSIONS = "training/sessions";
     private static final String RANGE = SESSIONS + "?from=2024-12-01&to=2024-12-03";
-    private static final String LATEST = SESSIONS + "/latest?type=push";
+    private static final String ANY_LATEST = SESSIONS + "/latest";
+    private static final String LATEST = ANY_LATEST + "?type=push";
     private static final String SUMMARY = "training/summary?date=2024-12-01";
     private static final String REST = """
             {"date":"2024-12-03","type":"rest","sets":[]}
@@ -150,6 +151,25 @@ class TrainingIntegrationTest extends PostgresTestSupport {
     }
 
     @Test
+    void latestWithoutTypeIncludesRestAndFallsBackAcrossTypes() throws Exception {
+        call(null, "GET", ANY_LATEST, null, 401);
+        call(owner, "GET", ANY_LATEST, null, 404);
+        var rest = create(REST);
+        var first = create(push);
+        var pull = create("""
+                {"date":"2024-12-02","type":"pull","sets":[
+                  {"exerciseId":%d,"setOrder":1,"weightKg":40,"reps":10,"rir":2,"warmup":false}]}
+                """.formatted(exercise("高位下拉")));
+        assertThat(get(ANY_LATEST)).isEqualTo(rest);
+        assertThat(get(ANY_LATEST + "?before=2024-12-03")).isEqualTo(pull);
+        assertThat(get(ANY_LATEST + "?before=2024-12-02")).isEqualTo(first);
+        call(owner, "GET", ANY_LATEST + "?before=2024-12-01", null, 404);
+        call(owner, "GET", ANY_LATEST + "?type=", null, 400);
+        call(owner, "DELETE", SESSIONS + "/" + rest.get("id"), null, 204);
+        assertThat(get(ANY_LATEST)).isEqualTo(pull);
+    }
+
+    @Test
     void latestBreaksTiesOnTheShanghaiDateAndFallsBackAfterDeletion() throws Exception {
         String timed = push.replace("2024-12-01T18:00:00+08:00", "2024-11-30T16:30:00Z")
                 .replace("2024-12-01T19:00:00+08:00", "2024-11-30T17:30:00Z");
@@ -223,6 +243,7 @@ class TrainingIntegrationTest extends PostgresTestSupport {
         call(other, "PUT", path, REST, 404);
         call(other, "DELETE", path, null, 404);
         call(other, "GET", LATEST + "&userId=" + ownerId, null, 404);
+        call(other, "GET", ANY_LATEST + "?userId=" + ownerId, null, 404);
         var hidden = call(other, "GET", SUMMARY + "&userId=" + ownerId, null, 200);
         assertLoad(hidden, 0, "0");
         assertLoad(hidden.at("/byBodyPart/push"), 0, "0");
@@ -230,6 +251,8 @@ class TrainingIntegrationTest extends PostgresTestSupport {
         call(other, "POST", SESSIONS, push.replace("\"date\"", "\"userId\":" + ownerId + ",\"date\""), 400);
         var theirs = call(other, "POST", SESSIONS + "?userId=" + ownerId, push.replace("12-01", "12-02"), 201);
         assertThat(call(other, "GET", LATEST, null, 200)).isEqualTo(theirs);
+        assertThat(call(other, "GET", ANY_LATEST, null, 200)).isEqualTo(theirs);
+        assertThat(get(ANY_LATEST)).isEqualTo(original);
         assertThat(get(RANGE)).containsExactly(original);
         assertThat(get(LATEST)).isEqualTo(original);
         call(owner, "GET", SESSIONS + "/" + theirs.get("id"), null, 404);

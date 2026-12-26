@@ -38,7 +38,7 @@ refresh token 由 32 字节随机数生成，数据库只存 SHA-256 摘要，�
 | `PUT /training/sessions/{id}` | 200，整体替换记录及全部组，保留原 ID |
 | `DELETE /training/sessions/{id}` | 204，同时删除所属组 |
 | `GET /training/sessions?from=2026-12-01&to=2026-12-07` | 200，含首尾日期的记录数组，无记录返回 `[]` |
-| `GET /training/sessions/latest?type=legs_abs&before=2026-12-07` | 200，返回指定日期之前最近一次同类型记录及全部组。省略 `before` 时包含所有日期 |
+| `GET /training/sessions/latest?type=legs_abs&before=2026-12-07` | 200，返回指定日期之前最近一次同类型记录及全部组。省略 `type` 时查询全部类型（含休息），省略 `before` 时包含所有日期 |
 | `GET /training/summary?date=2026-12-03` | 200，返回当天正式组总组数、总容量和各部位明细 |
 
 创建和替换共用请求格式。下例的动作 ID 对应 V4 初始动作库的腿举和器械卷腹，实际使用时从动作列表获取 ID。
@@ -108,11 +108,11 @@ mvn -f backend/pom.xml clean verify
 空数组和版本冲突保护。回滚测试分别在写入和差集删除时让第二个范围触发约束异常，检查整批回滚后原请求可重试。
 单独运行这组测试可执行 `mvn -f backend/pom.xml -Dtest=SyncIntegrationTest test`。
 
-训练测试使用真实 HTTP 请求覆盖动作库、增删改查、腿腹合练、休息日、日期范围、同类型最近一次查询、
+训练测试使用真实 HTTP 请求覆盖动作库、增删改查、腿腹合练、休息日、日期范围、指定类型或全部类型的最近一次查询、
 跨用户隔离、数值边界、未来日期、动作筛选、单日分部位汇总与事务回滚。迁移测试在 V3 临时库中写入 7 天模拟步数，验证升级 V5 后原值不变且动作只预置一次。
 单独运行训练接口测试可执行 `mvn -f backend/pom.xml -Dtest=TrainingIntegrationTest test`。
 
-全量预期结果为 `Tests run: 44, Failures: 0, Errors: 0, Skipped: 0` 和 `BUILD SUCCESS`。
+全量预期结果为 `Tests run: 45, Failures: 0, Errors: 0, Skipped: 0` 和 `BUILD SUCCESS`。
 
 ## 连接已有 PostgreSQL
 
