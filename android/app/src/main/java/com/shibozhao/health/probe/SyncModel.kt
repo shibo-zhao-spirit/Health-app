@@ -22,6 +22,8 @@ class SyncModel(app: Application) : AndroidViewModel(app) {
         private set
     var account by mutableStateOf<Account?>(null)
         private set
+    var training by mutableStateOf<TrainingModel?>(null)
+        private set
     var pendingId by mutableStateOf<String?>(null)
         private set
     var result by mutableStateOf<UploadResult?>(null)
@@ -48,7 +50,7 @@ class SyncModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun <T> io(block: suspend () -> T) = withContext(Dispatchers.IO) { block() }
 
-    private fun task(progress: String, action: suspend () -> Unit) {
+    internal fun task(progress: String, onError: ((String) -> Unit)? = null, action: suspend () -> Unit) {
         if (busy) return
         busy = true
         message = progress
@@ -59,13 +61,14 @@ class SyncModel(app: Application) : AndroidViewModel(app) {
             } catch (e: CancellationException) {
                 throw e
             } catch (_: LoginRequired) {
+                onError?.invoke("请重新登录后重试。")
                 account = null
                 result = null
                 pendingId = null
-                message = "会话已失效，请重新登录。用原地址和账号登录可重试未确认批次。"
+                message = "会话已失效，请用原地址和账号重新登录，再重试未完成的操作。"
                 io { store.forgetLogin() }
             } catch (e: Exception) {
-                message = when (e) {
+                val reason = when (e) {
                     is PermissionChanged -> "原批次包含已撤权的数据。请恢复授权后重试，或放弃原批次重新读取。"
                     is HttpFailure -> when (e.status) {
                         401 -> "登录失败，请检查用户名和密码。"
@@ -80,6 +83,10 @@ class SyncModel(app: Application) : AndroidViewModel(app) {
                     is IOException -> "连接或存储失败，请检查网络、地址和设备空间。"
                     else -> "操作失败（${e.javaClass.simpleName}），请核对服务地址、响应及健康权限。"
                 }
+                if (onError == null) message = reason else {
+                    message = ""
+                    onError(reason)
+                }
             } finally {
                 busy = false
             }
@@ -87,8 +94,25 @@ class SyncModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun openAccount(owner: Account) {
+        // 失效后原账号重新登录可接着填写，换账号或服务器时不得复用旧草稿。
+        if (training?.owner != owner) {
+            training = TrainingModel(owner, this, io { store.pendingTraining(owner) })
+        }
         account = owner
         pendingId = io { store.retry(owner)?.id }
+    }
+
+    internal suspend fun pendingTraining(owner: Account, draft: TrainingDraft?) = io {
+        if (draft == null) store.discardTraining() else store.keepTraining(owner, draft)
+    }
+
+    // 所有受保护的调用串行执行。每次重新读取令牌，以使用上一请求可能轮换的新令牌。
+    internal suspend fun <T> authenticated(
+        owner: Account, call: SyncApi.(Tokens, (Tokens) -> Unit) -> T,
+    ): T = io {
+        val (current, pair) = store.login() ?: throw LoginRequired()
+        if (current != owner) throw LoginRequired()
+        SyncApi(owner.address).call(pair) { rotated -> store.saveLogin(owner, rotated) }
     }
 
     fun save(input: String, credentials: Pair<String, String>? = null) {
@@ -114,10 +138,12 @@ class SyncModel(app: Application) : AndroidViewModel(app) {
         io {
             store.forgetLogin()
             store.discard()
+            store.discardTraining()
         }
         result = null
         pendingId = null
         account = null
+        training = null
     }
 
     fun discard() = task("正在清除本机重试副本…") {
@@ -144,15 +170,9 @@ class SyncModel(app: Application) : AndroidViewModel(app) {
             }
             pendingId = batch.id
             message = "正在上传批次 ${batch.id}"
-            result = io {
-                val (current, pair) = store.login() ?: throw LoginRequired()
-                if (current != owner) throw LoginRequired()
-                val response = SyncApi(owner.address).upload(batch, pair) { rotated ->
-                    store.saveLogin(owner, rotated)
-                }
-                store.confirm(owner, response)
-                response
-            }
+            val response = authenticated(owner) { pair, save -> upload(batch, pair, save) }
+            io { store.confirm(owner, response) }
+            result = response
             pendingId = null
         }
     }

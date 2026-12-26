@@ -14,11 +14,12 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONObject
 
-// Called on the IO dispatcher. Secrets and the single manual replay copy never enter preferences.
+// Called on the IO dispatcher. Secrets and pending request bodies never enter preferences.
 class SyncStore(context: Context) {
     private val prefs = context.getSharedPreferences("manual-sync", Context.MODE_PRIVATE)
     private val session = AtomicFile(File(context.noBackupFilesDir, "session.bin"))
     private val pending = AtomicFile(File(context.noBackupFilesDir, "manual-batch.bin"))
+    private val training = AtomicFile(File(context.noBackupFilesDir, "training-pending.bin"))
 
     private val key: SecretKey by lazy {
         val alias = "health.manual-sync.v1"
@@ -72,6 +73,7 @@ class SyncStore(context: Context) {
     fun saveLogin(account: Account, tokens: Tokens) {
         if (prefs.getString("owner", null) != account.namespace) {
             pending.delete()
+            training.delete()
             check(prefs.edit().putString("owner", account.namespace).commit())
         }
         val obj = JSONObject().put("username", account.username)
@@ -89,6 +91,14 @@ class SyncStore(context: Context) {
 
     fun forgetLogin() = session.delete()
     fun discard() = pending.delete()
+
+    fun keepTraining(account: Account, draft: TrainingDraft) =
+        training.writeEncrypted("training:" + account.namespace, draft.toJson().toString().toByteArray())
+
+    fun pendingTraining(account: Account): TrainingDraft? =
+        training.decrypt("training:" + account.namespace)?.let { parseTrainingDraft(JSONObject(it.toString(Charsets.UTF_8))) }
+
+    fun discardTraining() = training.delete()
 
     fun keep(account: Account, batch: Batch) =
         pending.writeEncrypted("batch:" + account.namespace, batch.bytes)

@@ -2,6 +2,7 @@ package com.shibozhao.health.probe
 
 import android.content.Intent
 import android.os.Bundle
+import androidx.activity.compose.BackHandler
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -12,7 +13,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -70,14 +73,49 @@ class SyncActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            MaterialTheme {
-                Surface(Modifier.fillMaxSize()) {
-                    SyncPage(model, granted, notice,
-                        request = { open { permissionsRequest.launch(syncTypes.keys - granted.orEmpty()) } },
-                        settings = { open { startActivity(Intent(HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS)) } },
-                        probe = { startActivity(Intent(this, MainActivity::class.java)) })
+            MaterialTheme(colorScheme = lightColorScheme(
+                primary = Color(0xFF116653), onPrimary = Color.White,
+                primaryContainer = Color(0xFFD3F5E8), onPrimaryContainer = Color(0xFF034C3B),
+                secondaryContainer = Color(0xFFDCEFE7), onSecondaryContainer = Color(0xFF174B3D),
+                surface = Color.White, background = Color(0xFFF1F5F3),
+                onSurface = Color(0xFF172A26), onSurfaceVariant = Color(0xFF495F58),
+            )) {
+                val probe = { startActivity(Intent(this, MainActivity::class.java)) }
+                var trainingOpen by rememberSaveable { mutableStateOf(false) }
+                val training = model.training.takeIf { model.account != null }
+                BackHandler(trainingOpen && training != null) { if (!model.busy) trainingOpen = false }
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    Column(Modifier.safeDrawingPadding().imePadding()) {
+                        if (training != null) {
+                            AppSections(trainingOpen, !model.busy, { trainingOpen = it }, probe)
+                        }
+                        if (training != null && trainingOpen) {
+                            TrainingPage(training, model.busy, model.message)
+                        } else {
+                            SyncPage(model, granted, notice,
+                                request = { open { permissionsRequest.launch(syncTypes.keys - granted.orEmpty()) } },
+                                settings = { open { startActivity(Intent(HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS)) } },
+                                probe = probe)
+                        }
+                    }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AppSections(training: Boolean, enabled: Boolean, select: (Boolean) -> Unit, probe: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf("手动同步", "训练", "探查").forEachIndexed { index, label ->
+            val selected = index == if (training) 1 else 0
+            TextButton(
+                onClick = { if (index == 2) probe() else select(index == 1) },
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                enabled = enabled,
+                colors = if (selected) ButtonDefaults.filledTonalButtonColors() else ButtonDefaults.textButtonColors(),
+            ) { Text(label, style = MaterialTheme.typography.titleSmall) }
         }
     }
 }
@@ -98,7 +136,8 @@ private fun SyncPage(
         AlertDialog(
             onDismissRequest = { confirm = null },
             title = { Text(if (confirm == "logout") "清除本机登录？" else "放弃原批次？") },
-            text = { Text("会清除本机未确认批次，无法再按原请求重试。服务端已收到的数据不受影响。") },
+            text = { Text(if (confirm == "logout") "将清除本机登录、未保存的训练草稿和未确认批次。服务端数据不受影响。"
+                else "会清除本机未确认批次，无法再按原请求重试。服务端已收到的数据不受影响。") },
             confirmButton = {
                 TextButton(onClick = {
                     if (confirm == "logout") model.signOut() else model.discard()
@@ -109,7 +148,7 @@ private fun SyncPage(
         )
     }
     LazyColumn(
-        Modifier.safeDrawingPadding().imePadding().padding(horizontal = 18.dp),
+        Modifier.padding(horizontal = 18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         contentPadding = PaddingValues(vertical = 18.dp),
     ) {
@@ -151,6 +190,7 @@ private fun SyncPage(
         } else {
             item {
                 Text("${owner.username} · ${owner.address}")
+                if (model.training?.editor != null) Text("训练页有未保存的记录", color = MaterialTheme.colorScheme.primary)
                 TextButton(onClick = { confirm = "logout" }, enabled = !busy) { Text("清除本机登录 / 更换地址") }
                 Text("仅上传 $GADGETBRIDGE", style = MaterialTheme.typography.bodySmall)
                 Text("上海时间 · 今天至当前时刻及前六天。未授权的指标单独跳过。")
@@ -202,6 +242,6 @@ private fun SyncPage(
                 }
             }
         }
-        item { TextButton(onClick = probe, enabled = !busy) { Text("打开 M2.4 本地探查（不上传）") } }
+        if (owner == null) item { TextButton(onClick = probe, enabled = !busy) { Text("打开本地探查（不上传）") } }
     }
 }

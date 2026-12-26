@@ -8,6 +8,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 
 fun serverAddress(input: String): String {
@@ -27,7 +28,7 @@ fun serverAddress(input: String): String {
 }
 
 data class Account(val address: String, val username: String) {
-    val namespace get() = org.json.JSONArray(listOf(address, username, GADGETBRIDGE)).toString()
+    val namespace get() = JSONArray(listOf(address, username, GADGETBRIDGE)).toString()
 }
 
 class Tokens(val access: String, val refresh: String) {
@@ -54,19 +55,21 @@ class SyncApi(address: String) {
             .build()
     }
 
-    private fun post(path: String, bytes: ByteArray, bearer: String? = null): JSONObject {
+    private fun request(
+        path: String, method: String, bytes: ByteArray?, bearer: String? = null, expected: Int = 200,
+    ): String {
         val request = Request.Builder().url(root + path)
-            .post(bytes.toRequestBody(json))
+            .method(method, bytes?.toRequestBody(json))
             .apply { if (bearer != null) header("Authorization", "Bearer $bearer") }
             .build()
         return client.newCall(request).execute().use { response ->
-            if (response.code != 200) throw HttpFailure(response.code)
-            JSONObject(requireNotNull(response.body).string())
+            if (response.code != expected) throw HttpFailure(response.code)
+            requireNotNull(response.body).string()
         }
     }
 
     private fun authenticate(path: String, body: JSONObject): Tokens {
-        val obj = post(path, body.toString().toByteArray(Charsets.UTF_8))
+        val obj = JSONObject(request(path, "POST", body.toString().toByteArray(Charsets.UTF_8)))
         require(obj.getString("tokenType").equals("Bearer", ignoreCase = true))
         return Tokens(obj.getString("accessToken"), obj.getString("refreshToken"))
     }
@@ -75,7 +78,34 @@ class SyncApi(address: String) {
         authenticate("/auth/login", JSONObject().put("username", username).put("password", password))
 
     fun upload(batch: Batch, tokens: Tokens, saveRotated: (Tokens) -> Unit): UploadResult {
-        fun send(pair: Tokens) = parseResult(batch, post("/sync/batches", batch.bytes, pair.access))
+        val body = authorized("/sync/batches", tokens, saveRotated, "POST", batch.bytes)
+        return parseResult(batch, JSONObject(body))
+    }
+
+    fun exercises(tokens: Tokens, saveRotated: (Tokens) -> Unit): List<Exercise> =
+        parseExercises(JSONArray(authorized("/exercises", tokens, saveRotated)))
+
+    fun latest(type: TrainingType, tokens: Tokens, saveRotated: (Tokens) -> Unit): RecordedSession? {
+        val body = try {
+            authorized("/training/sessions/latest?type=${type.code}", tokens, saveRotated)
+        } catch (e: HttpFailure) {
+            if (e.status == 404) return null
+            throw e
+        }
+        return parseSession(JSONObject(body))
+    }
+
+    fun createTraining(draft: TrainingDraft, tokens: Tokens, saveRotated: (Tokens) -> Unit): RecordedSession {
+        val bytes = draft.toJson().toString().toByteArray(Charsets.UTF_8)
+        val body = authorized("/training/sessions", tokens, saveRotated, "POST", bytes, expected = 201)
+        return parseSession(JSONObject(body))
+    }
+
+    private fun authorized(
+        path: String, tokens: Tokens, saveRotated: (Tokens) -> Unit,
+        method: String = "GET", bytes: ByteArray? = null, expected: Int = 200,
+    ): String {
+        fun send(pair: Tokens) = request(path, method, bytes, pair.access, expected)
         try {
             return send(tokens)
         } catch (e: HttpFailure) {
