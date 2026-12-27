@@ -24,6 +24,8 @@ class SyncModel(app: Application) : AndroidViewModel(app) {
         private set
     var training by mutableStateOf<TrainingModel?>(null)
         private set
+    var today by mutableStateOf<TodayModel?>(null)
+        private set
     var pendingId by mutableStateOf<String?>(null)
         private set
     var result by mutableStateOf<UploadResult?>(null)
@@ -98,6 +100,7 @@ class SyncModel(app: Application) : AndroidViewModel(app) {
         if (training?.owner != owner) {
             training = TrainingModel(owner, this, io { store.pendingTraining(owner) })
         }
+        if (today?.owner != owner) today = TodayModel(owner, this)
         account = owner
         pendingId = io { store.retry(owner)?.id }
     }
@@ -144,6 +147,7 @@ class SyncModel(app: Application) : AndroidViewModel(app) {
         pendingId = null
         account = null
         training = null
+        today = null
     }
 
     fun discard() = task("正在清除本机重试副本…") {

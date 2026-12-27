@@ -81,15 +81,17 @@ class SyncActivity : ComponentActivity() {
                 onSurface = Color(0xFF172A26), onSurfaceVariant = Color(0xFF495F58),
             )) {
                 val probe = { startActivity(Intent(this, MainActivity::class.java)) }
-                var trainingOpen by rememberSaveable { mutableStateOf(false) }
+                var section by rememberSaveable(model.account) { mutableStateOf("今日") }
                 val training = model.training.takeIf { model.account != null }
-                BackHandler(trainingOpen && training != null) { if (!model.busy) trainingOpen = false }
+                BackHandler(section != "今日" && training != null) { if (!model.busy) section = "今日" }
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     Column(Modifier.safeDrawingPadding().imePadding()) {
                         if (training != null) {
-                            AppSections(trainingOpen, !model.busy, { trainingOpen = it }, probe)
+                            AppSections(section, !model.busy, { section = it }, probe)
                         }
-                        if (training != null && trainingOpen) {
+                        if (training != null && section == "今日") {
+                            TodayPage(requireNotNull(model.today), model, granted)
+                        } else if (training != null && section == "训练") {
                             TrainingPage(training, model.busy, model.message)
                         } else {
                             SyncPage(model, granted, notice,
@@ -105,14 +107,15 @@ class SyncActivity : ComponentActivity() {
 }
 
 @Composable
-private fun AppSections(training: Boolean, enabled: Boolean, select: (Boolean) -> Unit, probe: () -> Unit) {
+private fun AppSections(section: String, enabled: Boolean, select: (String) -> Unit, probe: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf("手动同步", "训练", "探查").forEachIndexed { index, label ->
-            val selected = index == if (training) 1 else 0
+        listOf("今日", "训练", "手动同步", "探查").forEach { label ->
+            val selected = label == section
             TextButton(
-                onClick = { if (index == 2) probe() else select(index == 1) },
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                onClick = { if (label == "探查") probe() else select(label) },
+                modifier = Modifier.weight(if (label == "手动同步") 1.5f else 1f).heightIn(min = 48.dp),
+                contentPadding = PaddingValues(horizontal = 4.dp),
                 enabled = enabled,
                 colors = if (selected) ButtonDefaults.filledTonalButtonColors() else ButtonDefaults.textButtonColors(),
             ) { Text(label, style = MaterialTheme.typography.titleSmall) }

@@ -84,6 +84,18 @@ class SyncApi(address: String) {
         return parseResult(batch, JSONObject(body))
     }
 
+    fun today(tokens: Tokens, saveRotated: (Tokens) -> Unit, generate: Boolean = false): TodayData {
+        val path = "/readiness/today"
+        val body = if (generate) authorized(path, tokens, saveRotated, "POST", byteArrayOf())
+            else authorized(path, tokens, saveRotated)
+        return parseToday(JSONObject(body))
+    }
+
+    fun submitCheckin(draft: CheckinDraft, tokens: Tokens, saveRotated: (Tokens) -> Unit): TodayData {
+        val bytes = draft.json().toString().toByteArray(Charsets.UTF_8)
+        return parseToday(JSONObject(authorized("/checkin/today", tokens, saveRotated, "PUT", bytes)))
+    }
+
     fun exercises(tokens: Tokens, saveRotated: (Tokens) -> Unit): List<Exercise> =
         parseExercises(JSONArray(authorized("/exercises", tokens, saveRotated)))
 
