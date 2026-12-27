@@ -6,6 +6,7 @@ import androidx.compose.runtime.setValue
 import java.time.LocalDate
 
 class HistoryModel(private val training: TrainingModel, private val host: SyncModel) {
+    val readiness = ReadinessHistoryModel(training.owner, host)
     var visible by mutableStateOf(false)
         private set
     var rows by mutableStateOf<List<TrainingSummary>?>(null)

@@ -74,6 +74,20 @@ class ReadinessService {
                 """, this::snapshot, user, from, to);
     }
 
+    @Transactional(isolation = Isolation.REPEATABLE_READ)
+    public Snapshot recalculate(long user, LocalDate date) {
+        var now = OffsetDateTime.now(ZONE);
+        if (date.getYear() < 1 || date.isAfter(now.toLocalDate())) {
+            throw new IllegalArgumentException("重算日期无效");
+        }
+        // 历史重算沿用上次观察时刻，避免把打卡后的训练算到晨间。无快照时以当日中午为界。
+        var until = date.equals(now.toLocalDate()) ? now : jdbc.query("""
+                SELECT input_until FROM readiness_snapshot WHERE user_id = ? AND date = ? ORDER BY id DESC LIMIT 1
+                """, (rs, row) -> rs.getObject(1, OffsetDateTime.class), user, date).stream().findFirst()
+                .orElseGet(() -> date.atTime(12, 0).atZone(ZONE).toOffsetDateTime());
+        return append(user, date, until, inputs.load(user, date, until));
+    }
+
     private Snapshot append(long user, LocalDate date, OffsetDateTime until, ReadinessEngine.Input input) {
         var result = ReadinessEngine.evaluate(input, weights);
         return jdbc.queryForObject("""

@@ -147,6 +147,60 @@ class ReadinessIntegrationTest extends PostgresTestSupport {
     }
 
     @Test
+    void recalculationUsesTargetDayAndKeepsEveryVersionPrivate() throws Exception {
+        String day = "2025-05-19";
+        String path = "readiness/recalculate?date=" + day;
+        String range = "readiness/history?from=" + day + "&to=" + day;
+        jdbc.update("""
+                INSERT INTO daily_checkin (user_id, date, fatigue, sore_parts, soreness, sleep_quality)
+                VALUES (1, '2025-05-19', 1, ARRAY['none'], 1, 5)
+                """);
+        jdbc.update("""
+                INSERT INTO sleep_session (user_id, source, record_key, start_at, end_at) VALUES
+                (1,'watch','early','2025-05-19 01:00+08','2025-05-19 05:30+08'),
+                (1,'watch','later','2025-05-20 01:00+08','2025-05-20 10:00+08')
+                """);
+        jdbc.update("""
+                INSERT INTO training_session (user_id, date, type, start_at, end_at) VALUES
+                (1,'2025-05-19','push','2025-05-19 15:00+08','2025-05-19 16:00+08')
+                """);
+        var early = call(owner, "POST", path, null, 200);
+        assertThat(early.path("date").asText()).isEqualTo(day);
+        assertThat(early.path("inputUntil").asText()).isEqualTo("2025-05-19T04:00:00Z");
+        assertThat(early.path("tier").asText()).isEqualTo("REST");
+        assertThat(early.at("/dimensions/checkin/score").intValue()).isEqualTo(100);
+        assertThat(early.at("/dimensions/training/score").isNull()).isTrue();
+        jdbc.update("UPDATE sleep_session SET start_at = '2025-05-18 21:30+08' WHERE record_key = 'early'");
+        var revised = call(owner, "POST", path, null, 200);
+        assertThat(revised.path("score").intValue()).isEqualTo(100);
+        assertThat(revised.path("tier").asText()).isEqualTo("NORMAL");
+        assertThat(revised.path("inputUntil")).isEqualTo(early.path("inputUntil"));
+        assertThat(revised.path("id").longValue()).isGreaterThan(early.path("id").longValue());
+        assertThat(get(range)).containsExactly(revised, early);
+        assertThat(get(TODAY).path("snapshot").isNull()).isTrue();
+
+        jdbc.update("INSERT INTO sys_user (username, password_hash) SELECT 'other', password_hash FROM sys_user");
+        var other = login("other");
+        var separate = call(other, "POST", path + "&userId=1", null, 200);
+        assertThat(separate.path("tier").asText()).isEqualTo("UNKNOWN");
+        assertThat(call(other, "GET", range, null, 200)).containsExactly(separate);
+        assertThat(get(range)).containsExactly(revised, early);
+    }
+
+    @Test
+    void recalculationRequiresJwtAndRejectsInvalidOrFutureDays() throws Exception {
+        String path = "readiness/recalculate";
+        call(null, "POST", path + "?date=" + today, null, 401);
+        call(owner, "POST", path, null, 400);
+        for (String invalid : List.of(today.plusDays(1).toString(), "2026-02-30", "0000-01-01")) {
+            call(owner, "POST", path + "?date=" + invalid, null, 400);
+        }
+        assertThat(get(history)).isEmpty();
+        var current = call(owner, "POST", path + "?date=" + today, null, 200);
+        assertThat(get(TODAY).path("snapshot")).isEqualTo(current);
+    }
+
+    @Test
     void usesShanghaiNightWindowsPriorBaselineAndOnlyYesterdaySteps() {
         var until = OffsetDateTime.parse("2026-02-20T10:00:00+08:00");
         jdbc.update("""

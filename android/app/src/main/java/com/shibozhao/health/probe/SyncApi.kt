@@ -96,6 +96,17 @@ class SyncApi(address: String) {
         return parseToday(JSONObject(authorized("/checkin/today", tokens, saveRotated, "PUT", bytes)))
     }
 
+    fun readinessHistory(today: LocalDate, tokens: Tokens, saveRotated: (Tokens) -> Unit): List<ReadinessSnapshot> {
+        val path = "/readiness/history?from=${today.minusDays(13)}&to=$today"
+        val rows = JSONArray(authorized(path, tokens, saveRotated))
+        return List(rows.length()) { parseReadiness(rows.getJSONObject(it)) }
+    }
+
+    fun recalculate(date: LocalDate, tokens: Tokens, saveRotated: (Tokens) -> Unit): ReadinessSnapshot {
+        val body = authorized("/readiness/recalculate?date=$date", tokens, saveRotated, "POST", byteArrayOf())
+        return parseReadiness(JSONObject(body)).also { require(it.date == date) }
+    }
+
     fun exercises(tokens: Tokens, saveRotated: (Tokens) -> Unit): List<Exercise> =
         parseExercises(JSONArray(authorized("/exercises", tokens, saveRotated)))
 

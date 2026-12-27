@@ -28,6 +28,10 @@ fun CycleHint(latest: RecordedSession?) {
 @Composable
 fun HistoryPage(training: TrainingModel, busy: Boolean, progress: String) {
     val history = training.history
+    if (history.readiness.visible) {
+        ReadinessHistoryPage(history.readiness, busy, progress)
+        return
+    }
     val editing = history.editor
     val selected = history.selected
     BackHandler(enabled = editing == null) { history.back() }
@@ -59,6 +63,12 @@ fun HistoryPage(training: TrainingModel, busy: Boolean, progress: String) {
             val rows = history.rows
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                item {
+                    FilledTonalButton(onClick = history.readiness::open, enabled = !busy,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+                        Text("准备度趋势  ·  最近 14 天  ›")
+                    }
+                }
                 if (rows != null && history.failure.isBlank()) item { CycleHint(history.latest) }
                 if (rows != null && rows.isEmpty()) item {
                     Text("最近 30 天还没有训练记录", color = MaterialTheme.colorScheme.onSurfaceVariant)

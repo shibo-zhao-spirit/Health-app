@@ -69,6 +69,12 @@ class ReadinessController {
         return service.history(Long.parseLong(jwt.getSubject()), from, to);
     }
 
+    @PostMapping("/readiness/recalculate")
+    ReadinessService.Snapshot recalculate(@AuthenticationPrincipal Jwt jwt,
+                                          @RequestParam @DateTimeFormat(iso = DATE) LocalDate date) {
+        return service.recalculate(Long.parseLong(jwt.getSubject()), date);
+    }
+
     @ExceptionHandler({IOException.class, IllegalArgumentException.class, HttpMessageNotReadableException.class,
             MissingServletRequestParameterException.class, MethodArgumentTypeMismatchException.class})
     @ResponseStatus(HttpStatus.BAD_REQUEST)

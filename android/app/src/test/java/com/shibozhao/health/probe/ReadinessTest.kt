@@ -131,6 +131,53 @@ class ReadinessTest {
         }
     }
 
+    @Test fun trendUsesLatestIdPerDayAndPreservesGapsAndOlderVersions() {
+        val day = LocalDate.of(2026, 4, 2)
+        val first = parseReadiness(snapshot)
+        val last = first.copy(id = 12, tier = Tier.NORMAL, score = 93)
+        val boundary = first.copy(id = 2, date = day.minusDays(13), score = null, tier = Tier.UNKNOWN)
+        val trend = readinessTrend(listOf(first, boundary, last,
+            first.copy(date = day.plusDays(1)), first.copy(date = day.minusDays(14))), day)
+        assertEquals((0L..13L).map { day.minusDays(it) }, trend.map { it.date })
+        assertEquals(listOf(last, first), trend.first().versions)
+        assertEquals(93, trend.first().latest?.score)
+        assertNull(trend[1].latest)
+        assertEquals(Tier.UNKNOWN, trend.last().latest?.tier)
+        assertEquals(3, trend.sumOf { it.versions.size })
+    }
+
+    @Test fun historyRequestsFourteenInclusiveDaysWithJwt() {
+        server.enqueue(MockResponse().setBody(JSONArray().put(snapshot).toString()))
+        val history = api.readinessHistory(LocalDate.of(2026, 4, 2), tokens) { fail() }
+        val get = server.takeRequest()
+        assertEquals("GET", get.method)
+        assertEquals("/api/v1/readiness/history?from=2026-03-20&to=2026-04-02", get.path)
+        assertEquals("Bearer old", get.getHeader("Authorization"))
+        assertEquals(parseReadiness(snapshot), history.single())
+    }
+
+    @Test fun recalculationRotatesAndKeepsSelectedDate() {
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(MockResponse().setBody("""{"tokenType":"Bearer","accessToken":"new","refreshToken":"next"}"""))
+        server.enqueue(MockResponse().setBody(snapshot.toString()))
+        val fresh = api.recalculate(LocalDate.of(2026, 4, 2), tokens) { assertEquals("next", it.refresh) }
+        val original = server.takeRequest()
+        assertEquals("POST", original.method)
+        assertEquals("/api/v1/readiness/recalculate?date=2026-04-02", original.path)
+        assertEquals("/api/v1/auth/refresh", server.takeRequest().path)
+        val replay = server.takeRequest()
+        assertEquals(original.path, replay.path)
+        assertEquals("Bearer new", replay.getHeader("Authorization"))
+        assertEquals(parseReadiness(snapshot), fresh)
+    }
+
+    @Test fun wrongDayCannotReplaceTheCurrentHistoryEntry() {
+        server.enqueue(MockResponse().setBody(snapshot.toString()))
+        assertThrows(IllegalArgumentException::class.java) {
+            api.recalculate(LocalDate.of(2026, 4, 1), tokens) { fail() }
+        }
+    }
+
     @Test fun checkinRotatesOnceAndReplaysTheExactForm() {
         server.enqueue(MockResponse().setResponseCode(401))
         server.enqueue(MockResponse().setBody("""{"tokenType":"Bearer","accessToken":"new","refreshToken":"next"}"""))
