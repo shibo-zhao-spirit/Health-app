@@ -1,5 +1,9 @@
 # 健康管理 App
 
+## M4 训练准备度参考
+
+Flyway V6 新增每日打卡与追加式快照。打卡、生成、历史查询及权重配置见[后端说明](backend/README.md#训练准备度参考)。
+
 ## M3.1 训练记录后端
 
 Flyway V4 新建 `exercise`、`training_session` 和 `training_set`，V5 将动作补齐至 27 个并收紧训练组数值范围。
@@ -178,14 +182,14 @@ Flyway V4 新建 `exercise`、`training_session` 和 `training_set`，V5 将动�
   缺失或无效 JWT 返回 401，字段或窗口非法、`schemaVersion` 不支持时返回 400。
   写库失败返回 HTTP 500 和 `{"code":"BATCH_WRITE_FAILED"}`，可以用原批次原请求体重试。
 
-## M3.1 · 在 Ubuntu 虚拟机上更新后端
+## 在 Ubuntu 虚拟机上更新后端
 
 以下命令在 Ubuntu 虚拟机的 Bash 中执行。使用 Docker Engine 和
 Compose v2，虚拟机需能访问 GitHub、Docker Hub 和 Maven Central。
 JDK 21 和 Maven 在构建容器内运行，无需在虚拟机安装。
 
 已有部署保留原目录、`.env` 和 PostgreSQL 卷。执行第 2 步的更新命令后，
-直接运行 `docker compose up -d --build`，按第 4 步检查健康状态。Flyway 自动升级到 V5，V4 和 V5 仅涉及训练表。
+直接运行 `docker compose up -d --build`，按第 4 步检查健康状态。Flyway 自动升级到 V6。
 后端[集成测试](backend/README.md#本地集成测试)使用独立临时数据库，不会改动虚拟机中的健康数据。
 
 ### 1. 检查环境和端口
@@ -309,14 +313,15 @@ FROM pg_constraint
 WHERE conrelid IN ('sys_user'::regclass, 'refresh_token'::regclass,
                    'sync_batch'::regclass, 'sync_window'::regclass, 'health_daily_metric'::regclass,
                    'sleep_session'::regclass, 'heart_rate_sample'::regclass,
-                   'exercise'::regclass, 'training_session'::regclass, 'training_set'::regclass)
+                   'exercise'::regclass, 'training_session'::regclass, 'training_set'::regclass,
+                   'daily_checkin'::regclass, 'readiness_snapshot'::regclass)
 ORDER BY 1, 2;
 SQL
 }
 check_schema
 ```
 
-预期 PostgreSQL 为 16.x，版本 1 至 5 各有一条成功记录。预置动作含 `push` 8 个、`pull` 6 个、
+预期 PostgreSQL 为 16.x，版本 1 至 6 各有一条成功记录。预置动作含 `push` 8 个、`pull` 6 个、
 `legs` 7 个和 `abs` 6 个。两张同步明细表均有可空的 `deleted_at`。
 五张同步表的主键与上方表格一致。
 首次初始化仅有一名用户 `owner`，时区为

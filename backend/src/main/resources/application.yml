@@ -17,6 +17,14 @@ spring:
     init:
       mode: never
 
+readiness:
+  weights:
+    checkin: 35
+    sleep: 25
+    heart: 20
+    training: 12
+    activity: 8
+
 server:
   address: ${SERVER_ADDRESS:127.0.0.1}
   port: 8080

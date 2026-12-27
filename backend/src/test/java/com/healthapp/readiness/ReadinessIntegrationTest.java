@@ -1,0 +1,217 @@
+package com.healthapp.readiness;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.healthapp.PostgresTestSupport;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
+import org.springframework.jdbc.core.JdbcTemplate;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.*;
+
+class ReadinessIntegrationTest extends PostgresTestSupport {
+    private static final String TODAY = "readiness/today";
+    private static final String CHECKIN = "checkin/today";
+    private static final String VALID = """
+            {"fatigue":2,"soreParts":["legs","abs"],"soreness":3,"sleepQuality":4,"notes":"早上"}
+            """;
+    private final String password = UUID.randomUUID().toString();
+    private final HttpClient client = HttpClient.newHttpClient();
+    private ServletWebServerApplicationContext app;
+    private ObjectMapper json;
+    private URI base;
+    private String owner;
+    private LocalDate today;
+    private String history;
+
+    @BeforeEach
+    void serve() throws Exception {
+        app = start("prod", password);
+        json = app.getBean(ObjectMapper.class);
+        jdbc = app.getBean(JdbcTemplate.class);
+        base = URI.create("http://127.0.0.1:" + app.getWebServer().getPort() + "/api/v1/");
+        owner = login("owner");
+        today = LocalDate.now(ReadinessInputs.ZONE);
+        history = "readiness/history?from=" + today.minusDays(13) + "&to=" + today;
+    }
+
+    @AfterEach
+    void close() {
+        client.close();
+        if (app != null) app.close();
+    }
+
+    @Test
+    void upsertAppendsAndOnlyJwtOwnerCanRead() throws Exception {
+        call(null, "GET", TODAY, null, 401);
+        call(null, "PUT", CHECKIN, VALID, 401);
+        call(owner, "GET", CHECKIN, null, 204);
+        assertThat(get(TODAY).get("snapshot").isNull()).isTrue();
+        var empty = call(owner, "POST", TODAY, null, 200).get("snapshot");
+        assertThat(empty.path("tier").asText()).isEqualTo("UNKNOWN");
+        assertThat(empty.path("score").isNull()).isTrue();
+
+        var first = call(owner, "PUT", CHECKIN, VALID, 200).get("snapshot");
+        assertThat(get(CHECKIN)).isEqualTo(json.readTree(VALID));
+        assertThat(first.path("suggestion").asText()).contains("推或拉");
+        assertThat(first.at("/dimensions/checkin/weight").doubleValue()).isEqualTo(1);
+        var last = call(owner, "PUT", CHECKIN, VALID.replace(":2", ":5"), 200).get("snapshot");
+        assertThat(last.path("tier").asText()).isEqualTo("REST");
+        assertThat(last.path("hardRules")).hasSize(1);
+        assertThat(get(TODAY).get("snapshot")).isEqualTo(last);
+        assertThat(get(history)).containsExactly(last, first, empty);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM daily_checkin", Integer.class)).isOne();
+
+        jdbc.update("INSERT INTO sys_user (username, password_hash) SELECT 'other', password_hash FROM sys_user");
+        String other = login("other");
+        call(other, "GET", CHECKIN, null, 204);
+        assertThat(call(other, "GET", history + "&userId=1", null, 200)).isEmpty();
+        assertThat(call(other, "GET", TODAY, null, 200).get("snapshot").isNull()).isTrue();
+        call(other, "PUT", CHECKIN, VALID, 200);
+        assertThat(get(CHECKIN).get("fatigue").intValue()).isEqualTo(5);
+        assertThat(get(history)).hasSize(3);
+    }
+
+    @Test
+    void invalidInputsAreRejectedBeforeWriting() throws Exception {
+        for (String bad : List.of("null", "{}", VALID.replace(":2", ":0"), VALID.replace(":2", ":2.5"),
+                VALID.replace(":3", ":6"), VALID.replace(":4", ":null"), VALID.replace("legs", "none"),
+                VALID.replace("legs", "abs"), VALID.replace("legs", "other"), VALID.replace("\"legs\",\"abs\"", ""),
+                VALID.replace("{", "{\"userId\":1,"), VALID.replace("{", "{\"date\":\"2024-01-01\","))) {
+            call(owner, "PUT", CHECKIN, bad, 400);
+        }
+        call(owner, "GET", "readiness/history?from=2025-01-02&to=2025-01-01", null, 400);
+        call(owner, "GET", CHECKIN, null, 204);
+        assertThat(get(history)).isEmpty();
+    }
+
+    @Test
+    void preservesOldCheckinIfAppendingFails() throws Exception {
+        var first = call(owner, "PUT", CHECKIN, VALID, 200).get("snapshot");
+        jdbc.update("ALTER TABLE readiness_snapshot ADD CHECK (tier <> 'REST')");
+        call(owner, "PUT", CHECKIN, VALID.replace(":2", ":5"), 500);
+        assertThat(get(CHECKIN)).isEqualTo(json.readTree(VALID));
+        assertThat(get(history)).containsExactly(first);
+    }
+
+    @Test
+    void respectsSyncCoverageAndAppendsNewScoresAfterCorrections() throws Exception {
+        jdbc.update("""
+                INSERT INTO sync_window (user_id, date, metric, source, revision, data_until)
+                VALUES (1, current_date - 1, 'steps', 'watch', 1, current_date)
+                """);
+        jdbc.update("""
+                INSERT INTO health_daily_metric (user_id, date, metric_type, source, value, unit)
+                VALUES (1, current_date - 1, 'steps', 'watch', 5000, 'count')
+                """);
+        jdbc.update("INSERT INTO training_session (user_id, date, type) VALUES (1, current_date - 1, 'rest')");
+        var submitted = call(owner, "PUT", CHECKIN, VALID, 200);
+        assertThat(submitted.at("/overview/stepsCoverage/status").asText()).isEqualTo("AVAILABLE");
+        assertThat(submitted.at("/overview/stepsCoverage/until").asText())
+                .isEqualTo(today.atStartOfDay(ReadinessInputs.ZONE).toInstant().toString());
+        var first = submitted.path("snapshot");
+        assertThat(first.at("/dimensions/training/score").intValue()).isEqualTo(100);
+        assertThat(first.at("/dimensions/activity/score").intValue()).isEqualTo(100);
+        jdbc.update("UPDATE health_daily_metric SET value = 23000");
+        var revised = call(owner, "POST", TODAY, null, 200).get("snapshot");
+        assertThat(revised.at("/dimensions/activity/score").intValue()).isZero();
+        assertThat(revised.path("score").intValue()).isLessThan(first.path("score").intValue());
+        assertThat(get(history)).containsExactly(revised, first);
+    }
+
+    @Test
+    void distinguishesMissingPermissionEmptyAndUnsynced() throws Exception {
+        jdbc.update("""
+                INSERT INTO sync_batch (user_id, batch_id, payload_hash, status, scope_results)
+                VALUES (1, ?, repeat('a', 64), 'FAILED', ?::jsonb)
+                """, UUID.randomUUID(), """
+                [{"date":"%s","metric":"sleep_session","code":"EMPTY"},
+                 {"date":"%s","metric":"heart_rate_sample","code":"NO_PERMISSION"}]
+                """.formatted(today, today));
+        var overview = get(TODAY).get("overview");
+        assertThat(overview.at("/sleepCoverage/status").asText()).isEqualTo("EMPTY");
+        assertThat(overview.at("/heartCoverage/status").asText()).isEqualTo("NO_PERMISSION");
+        assertThat(overview.at("/stepsCoverage/status").asText()).isEqualTo("UNSYNCED");
+    }
+
+    @Test
+    void usesShanghaiNightWindowsPriorBaselineAndOnlyYesterdaySteps() {
+        var until = OffsetDateTime.parse("2026-02-20T10:00:00+08:00");
+        jdbc.update("""
+                INSERT INTO sleep_session (user_id, source, record_key, start_at, end_at, deep_seconds)
+                SELECT 1, 'watch', n::text, timestamp '2026-02-19 23:00' - n * interval '1 day',
+                        timestamp '2026-02-20 07:00' - n * interval '1 day', n * 60
+                FROM generate_series(0, 15) n
+                """);
+        jdbc.update("""
+                INSERT INTO heart_rate_sample (user_id, source, sample_at, bpm)
+                SELECT 1, 'watch', timestamp '2026-02-20 01:00' - n * interval '1 day',
+                       CASE WHEN n = 0 THEN 64 WHEN n = 15 THEN 120 ELSE 60 END FROM generate_series(0,15) n
+                """);
+        jdbc.update("""
+                INSERT INTO heart_rate_sample (user_id, source, sample_at, bpm, deleted_at) VALUES
+                (1, 'watch', '2026-02-20 00:59:59+08', 100, null), (1, 'watch', '2026-02-20 05:59:59+08', 68, null),
+                (1, 'watch', '2026-02-20 06:00+08', 120, null), (1, 'watch', '2026-02-20 03:00+08', 100, now())
+                """);
+        jdbc.update("""
+                INSERT INTO health_daily_metric (user_id, date, metric_type, source, value, unit) VALUES
+                (1, '2026-02-20', 'steps', 'watch', 12345, 'count'), (1, '2026-02-19', 'steps', 'watch', 5678, 'count')
+                """);
+        jdbc.update("""
+                INSERT INTO training_session (user_id, date, type, start_at, end_at) VALUES
+                (1, '2026-02-18', 'push', '2026-02-18 09:00+08', '2026-02-18 09:59+08'),
+                (1, '2026-02-18', 'push', '2026-02-18 10:00+08', '2026-02-18 10:01+08')
+                """);
+        jdbc.update("""
+                INSERT INTO training_set (session_id, exercise_id, set_order, weight_kg, reps, rir, warmup)
+                VALUES (1,1,1,50,10,2,false), (2,1,1,30,10,3,true), (2,1,2,50,10,2,false)
+                """);
+        var inputs = app.getBean(ReadinessInputs.class);
+        var input = inputs.load(1, until.toLocalDate(), until);
+        assertThat(input.heart()).isEqualTo(66.0);
+        assertThat(input.previous()).hasSize(14);
+        assertThat(input.baseline()).isEqualTo(60.0);
+        assertThat(input.deviationPercent()).isCloseTo(10.0, within(1e-6));
+        assertThat(input.sleepSeconds()).isEqualTo(28800);
+        assertThat(input.yesterdaySteps()).isEqualTo(5678);
+        assertThat(input.workingSets()).isOne();
+        jdbc.update("INSERT INTO sys_user (username, password_hash) VALUES ('other', 'test')");
+        var other = inputs.load(2, until.toLocalDate(), until);
+        assertThat(other.previous()).isEmpty();
+        assertThat(other.sleepSeconds()).isNull();
+        assertThat(other.heart()).isNull();
+        assertThat(other.workingSets()).isNull();
+        assertThat(other.yesterdaySteps()).isNull();
+    }
+
+    private String login(String name) throws Exception {
+        return call(null, "POST", "auth/login",
+                json.writeValueAsString(Map.of("username", name, "password", password)), 200).get("accessToken").asText();
+    }
+
+    private JsonNode get(String path) throws Exception {
+        return call(owner, "GET", path, null, 200);
+    }
+
+    private JsonNode call(String token, String method, String path, String body, int expected) throws Exception {
+        var request = HttpRequest.newBuilder(base.resolve(path)).header("Content-Type", "application/json")
+                .header("X-User-Id", "1")
+                .method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body));
+        if (token != null) request.header("Authorization", "Bearer " + token);
+        var response = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).as("%s %s %s", method, path, response.body()).isEqualTo(expected);
+        return json.readTree(response.body());
+    }
+}

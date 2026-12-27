@@ -13,7 +13,7 @@ import java.security.SecureRandom;
 import java.util.HexFormat;
 import java.util.Map;
 
-abstract class PostgresTestSupport {
+public abstract class PostgresTestSupport {
 
     protected EmbeddedPostgres postgres;
     protected JdbcTemplate jdbc;
