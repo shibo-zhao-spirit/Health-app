@@ -13,6 +13,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 
 @Composable
 fun TrainingSetCard(
@@ -76,19 +78,33 @@ private fun SetNumber(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ExercisePicker(
     type: TrainingType, exercises: List<Exercise>, reference: (Long) -> String?,
     onPick: (Exercise) -> Unit, onDismiss: () -> Unit,
 ) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            modifier = Modifier.padding(horizontal = 12.dp).widthIn(max = 600.dp).fillMaxWidth().fillMaxHeight(0.88f),
+            shape = MaterialTheme.shapes.extraLarge,
+        ) {
+            ExercisePickerContent(type, exercises, reference, onPick, onDismiss)
+        }
+    }
+}
+
+@Composable
+private fun ExercisePickerContent(
+    type: TrainingType, exercises: List<Exercise>, reference: (Long) -> String?,
+    onPick: (Exercise) -> Unit, onDismiss: () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    Column(Modifier.padding(top = 12.dp)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("选择动作", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
             TextButton(onClick = onDismiss) { Text("取消") }
         }
-        LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp),
+        LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
             for (part in type.parts) {
                 val group = exercises.filter { it.bodyPart == part }
