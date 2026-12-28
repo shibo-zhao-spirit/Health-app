@@ -26,10 +26,29 @@ private fun Int.durationText() = "${this / 60}时${this % 60}分"
 fun TrendsPage(owner: Account, host: SyncModel) {
     var days by remember(owner) { mutableStateOf<List<TrendDay>>(emptyList()) }
     var failure by remember(owner) { mutableStateOf("") }
+    var weights by remember(owner) { mutableStateOf<Map<LocalDate, java.math.BigDecimal>?>(null) }
+    var weightFailure by remember(owner) { mutableStateOf("") }
     val status by syncStatus.collectAsState()
+    fun updateWeight(date: LocalDate, kg: java.math.BigDecimal?) {
+        weightFailure = ""
+        host.task("正在保存体重记录…", { weightFailure = it }) {
+            host.authenticated(owner) { tokens, save ->
+                if (kg == null) deleteWeight(date, tokens, save) else saveWeight(date, kg, tokens, save)
+            }
+            weights = if (kg == null) weights.orEmpty() - date else weights.orEmpty() + (date to kg)
+        }
+    }
     fun refresh() {
         failure = ""
         host.task("正在读取趋势…", { failure = it }) {
+            weightFailure = ""
+            try {
+                weights = host.authenticated(owner) { tokens, save -> this.weights(tokens, save) }
+            } catch (e: LoginRequired) {
+                throw e
+            } catch (e: java.io.IOException) {
+                weightFailure = "体重读取失败，请刷新后重试。"
+            }
             days = host.authenticated(owner) { tokens, save -> trends(tokens, save) }
         }
     }
@@ -47,6 +66,10 @@ fun TrendsPage(owner: Account, host: SyncModel) {
             if (host.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (failure.isNotBlank()) Text(failure + if (days.isEmpty()) "" else " 下方为上次结果。",
                 color = MaterialTheme.colorScheme.error)
+        }
+        item {
+            if (weightFailure.isNotBlank()) Text(weightFailure, color = MaterialTheme.colorScheme.error)
+            weights?.let { WeightPanel(it, host.busy, ::updateWeight) }
         }
         if (days.isEmpty()) return@LazyColumn
         item { WeeklyCard(WeekComparison(days)) }
@@ -109,10 +132,16 @@ private fun WeekRow(name: String, current: String, previous: String) {
 private fun TrendChart(
     label: String, days: List<TrendDay>, color: Color, metric: (TrendDay) -> Double?, format: (Double) -> String,
 ) {
-    val values = days.map(metric)
+    DailyChart(label, days.map { it.date }, days.map(metric), color, format)
+}
+
+@Composable
+internal fun DailyChart(
+    label: String, days: List<LocalDate>, values: List<Double?>, color: Color, format: (Double) -> String,
+) {
     var selected by remember(days) { mutableIntStateOf(days.lastIndex) }
     val colors = MaterialTheme.colorScheme
-    fun point(i: Int) = "${days[i].date.shortDate()}  ${values[i]?.let(format) ?: "暂无记录"}"
+    fun point(i: Int) = "${days[i].shortDate()}  ${values[i]?.let(format) ?: "暂无记录"}"
     Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = colors.surface)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -121,7 +150,7 @@ private fun TrendChart(
             }
             val max = values.filterNotNull().maxOrNull()
             if (max == null) {
-                Text("这 14 天暂无记录", color = colors.onSurfaceVariant)
+                Text("这 ${days.size} 天暂无记录", color = colors.onSurfaceVariant)
                 return@Column
             }
             val min = values.filterNotNull().min()
@@ -157,10 +186,10 @@ private fun TrendChart(
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(days.first().date.shortDate(), style = MaterialTheme.typography.bodySmall)
+                Text(days.first().shortDate(), style = MaterialTheme.typography.bodySmall)
                 Text(if (min == max) format(min) else "${format(min)} – ${format(max)}",
                     style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                Text(days.last().date.shortDate(), style = MaterialTheme.typography.bodySmall)
+                Text(days.last().shortDate(), style = MaterialTheme.typography.bodySmall)
             }
         }
     }

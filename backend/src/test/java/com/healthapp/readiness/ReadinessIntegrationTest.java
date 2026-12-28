@@ -311,6 +311,39 @@ class ReadinessIntegrationTest extends PostgresTestSupport {
         assertThat(other.yesterdaySteps()).isNull();
     }
 
+    @Test
+    void weightsUpsertAndDeleteWithinJwtAccountAndQueryLastNinetyDays() throws Exception {
+        var path = "weights/" + today;
+        jdbc.update("INSERT INTO sys_user (username,password_hash) SELECT 'other',password_hash FROM sys_user");
+        var other = login("other");
+        call(null, "GET", "weights", null, 401);
+        call(null, "PUT", path, "{\"weightKg\":50}", 401);
+        call(null, "DELETE", path, null, 401);
+        call(owner, "PUT", "weights/" + today.minusDays(90), "{\"weightKg\":50}", 200);
+        call(owner, "PUT", "weights/" + today.minusDays(89), "{\"weightKg\":30}", 200);
+        call(owner, "PUT", path, "{\"weightKg\":200}", 200);
+        var fixed = call(owner, "PUT", path, "{\"weightKg\":65.4}", 200);
+        assertThat(fixed.path("weightKg").doubleValue()).isEqualTo(65.4);
+        var rows = get("weights");
+        assertThat(rows).hasSize(2);
+        assertThat(rows.get(1)).isEqualTo(fixed);
+        assertThat(call(other, "GET", "weights?userId=1", null, 200)).isEmpty();
+        call(other, "PUT", path, "{\"weightKg\":72}", 200);
+        call(other, "DELETE", path + "?userId=1", null, 204);
+        assertThat(get("weights")).isEqualTo(rows);
+        call(owner, "DELETE", path, null, 204);
+        assertThat(get("weights")).hasSize(1);
+    }
+
+    @Test
+    void rejectsInvalidWeightWithoutRoundingOrAcceptingUserId() throws Exception {
+        for (var value : List.of("29.9", "200.1", "70.01", "null", "\"60\"", "60,\"userId\":2")) {
+            call(owner, "PUT", "weights/" + today, "{\"weightKg\":" + value + "}", 400);
+        }
+        call(owner, "PUT", "weights/" + today.plusDays(1), "{\"weightKg\":70}", 400);
+        assertThat(get("weights")).isEmpty();
+    }
+
     private String login(String name) throws Exception {
         return call(null, "POST", "auth/login",
                 json.writeValueAsString(Map.of("username", name, "password", password)), 200).get("accessToken").asText();

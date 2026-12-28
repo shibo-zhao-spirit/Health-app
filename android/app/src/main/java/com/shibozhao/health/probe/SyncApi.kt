@@ -104,6 +104,23 @@ class SyncApi(address: String, private val timeoutSeconds: Long = 90) {
         return parseToday(JSONObject(authorized("/checkin/today", tokens, saveRotated, "PUT", bytes)))
     }
 
+    fun weights(tokens: Tokens, saveRotated: (Tokens) -> Unit): Map<LocalDate, java.math.BigDecimal> {
+        val rows = JSONArray(authorized("/weights", tokens, saveRotated))
+        return (0 until rows.length()).associate { i ->
+            val row = rows.getJSONObject(i)
+            LocalDate.parse(row.getString("date")) to row.get("weightKg").toString().toBigDecimal()
+        }
+    }
+
+    fun saveWeight(date: LocalDate, kg: java.math.BigDecimal, tokens: Tokens, saveRotated: (Tokens) -> Unit) {
+        val bytes = JSONObject().put("weightKg", kg).toString().toByteArray()
+        authorized("/weights/$date", tokens, saveRotated, "PUT", bytes)
+    }
+
+    fun deleteWeight(date: LocalDate, tokens: Tokens, saveRotated: (Tokens) -> Unit) {
+        authorized("/weights/$date", tokens, saveRotated, "DELETE", expected = 204)
+    }
+
     fun trends(tokens: Tokens, saveRotated: (Tokens) -> Unit): List<TrendDay> =
         parseTrends(JSONArray(authorized("/trends", tokens, saveRotated)))
 

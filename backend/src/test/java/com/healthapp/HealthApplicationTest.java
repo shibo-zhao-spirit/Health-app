@@ -34,7 +34,7 @@ class HealthApplicationTest extends PostgresTestSupport {
             assertThat(jdbc.queryForList("SELECT tablename FROM pg_tables WHERE schemaname = 'public'", String.class))
                     .containsExactlyInAnyOrder("sys_user", "refresh_token", "flyway_schema_history",
                             "sync_batch", "sync_window", "health_daily_metric", "sleep_session", "heart_rate_sample",
-                            "exercise", "training_session", "training_set", "daily_checkin", "readiness_snapshot", "login_attempt");
+                            "exercise", "training_session", "training_set", "daily_checkin", "readiness_snapshot", "login_attempt", "weight_record");
 
             int port = app.getWebServer().getPort();
             var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/actuator/health"))
@@ -73,7 +73,7 @@ class HealthApplicationTest extends PostgresTestSupport {
                 assertThat(jdbc.queryForList("SELECT password_hash FROM sys_user", String.class)).containsExactly(hash);
                 assertThat(jdbc.queryForList(
                         "SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank", String.class))
-                        .containsExactly("1", "2", "3", "4", "5", "6", "7");
+                        .containsExactly("1", "2", "3", "4", "5", "6", "7", "8");
             }
         }
     }
@@ -93,7 +93,7 @@ class HealthApplicationTest extends PostgresTestSupport {
         assertThat(before).hasSize(7);
 
         var flyway = Flyway.configure().dataSource(db).load();
-        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(4);
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(5);
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         flyway.validate();
         assertThat(jdbc.queryForList(week)).isEqualTo(before);
