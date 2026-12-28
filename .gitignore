@@ -21,3 +21,6 @@ docker-compose.override.yaml
 docker-compose.local.yml
 docker-compose.local.yaml
 *.log
+/backups/
+*.dump
+*.sql.gz

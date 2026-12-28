@@ -1,5 +1,144 @@
 # 健康管理 App
 
+## Ubuntu 生产部署
+
+以下在干净的 Ubuntu 24.04 LTS 上用有 sudo 权限的用户执行，默认 SSH 端口 22。生产使用独立项目 `health-prod`，下方旧版虚拟机章节仅供局域网开发。两个项目不共享数据卷，切换前请备份原库并用下文恢复流程迁移。
+
+### 网络与 Docker
+
+为自有域名（示例 `health.example.org`）添加指向服务器公网 IPv4 的 A 记录。只有能通过 IPv6 访问同一台机器时才添加 AAAA。使用直接 DNS 解析，关闭 CDN 代理和上游 TLS 终止，保证公网 TCP 443 直达 Caddy，无其他进程占用。允许出站 DNS、HTTPS，系统时间正确，CAA 如有限制需允许 Let's Encrypt。Caddy 通过 [TLS-ALPN-01](https://caddyserver.com/docs/automatic-https#tls-alpn-challenge) 自动签发和续期，证书保存在独立卷。防火墙与云安全组入站只允许 TCP 22、80、443，建议将 SSH 限制到管理 IP。这里不在 80 上启动服务，不提供 HTTP 跳转。
+
+先确认 SSH 端口再开启 UFW。按 [Docker 官方安装步骤](https://docs.docker.com/engine/install/ubuntu/) 添加软件源。
+
+```bash
+sudo apt update
+sudo apt install -y ca-certificates curl git openssl ufw cron util-linux
+sudo ufw default deny incoming
+sudo ufw default allow outgoing
+sudo ufw allow 22/tcp
+sudo ufw allow 80/tcp
+sudo ufw allow 443/tcp
+sudo ufw enable
+sudo ufw status verbose
+
+sudo install -m 0755 -d /etc/apt/keyrings
+sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+sudo chmod a+r /etc/apt/keyrings/docker.asc
+. /etc/os-release
+sudo tee /etc/apt/sources.list.d/docker.sources >/dev/null <<EOF
+Types: deb
+URIs: https://download.docker.com/linux/ubuntu
+Suites: $VERSION_CODENAME
+Components: stable
+Architectures: $(dpkg --print-architecture)
+Signed-By: /etc/apt/keyrings/docker.asc
+EOF
+sudo apt update
+sudo apt install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+sudo systemctl enable --now docker cron
+sudo docker compose version
+```
+
+Docker 发布端口可能绕过 UFW。生产文件只向宿主机发布 Caddy 的 TCP 443。8080 和 5432 仅在 Compose 网络内可用。以下命令在 root 的 Bash 会话执行，仓库与定时脚本都由 root 管理。
+
+### 首次启动和 owner 初始化
+
+```bash
+sudo -i
+git clone --branch main https://github.com/shibo-zhao-spirit/Health-app.git /opt/health-app
+cd /opt/health-app
+umask 077
+unset DB_PASSWORD JWT_SECRET INITIAL_USER_PASSWORD DOMAIN
+read -rp '输入已解析的域名（不含 https://） ' domain
+(
+  set -eu
+  [[ "$domain" =~ ^[a-zA-Z0-9.-]+$ && "$domain" == *.* ]]
+  set -o noclobber
+  printf 'DOMAIN=%s\nDB_PASSWORD=%s\nJWT_SECRET=%s\n' "$domain" "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env
+)
+chmod 600 .env
+prod() { docker compose -f docker-compose.prod.yaml --profile edge "$@"; }
+prod config -q
+(
+  set -e
+  IFS= read -rs -p '设置 owner 初始密码（非空，UTF-8 最多 72 字节） ' INITIAL_USER_PASSWORD
+  echo
+  export INITIAL_USER_PASSWORD
+  prod up -d --build --wait --wait-timeout 180 postgres backend
+)
+prod exec -T postgres psql -U health_app -d health_app -c 'SELECT id,username,timezone FROM sys_user'
+```
+
+确认出现唯一的 `owner`。若已有数据，应用不会重置密码。用不含初始密码的容器替换首次容器，再启动代理。保管好登录密码和两份独立密钥，勿提交 .env 或分享完整配置。
+
+```bash
+prod up -d --no-deps --force-recreate --wait backend
+prod up -d --wait
+prod ps
+prod logs --tail=30 caddy
+curl --retry 12 --retry-all-errors --retry-delay 5 -fsS "https://$domain/actuator/health"
+```
+
+预期后端和数据库均为 healthy，公网返回 `{"status":"UP"}`。手机首次填写 `https://你的域名`，登录后自动保存，重开无需重填。默认不启用 edge 的本地测试可去掉 `--profile edge`，在后端容器内用 `busybox wget -qO- http://127.0.0.1:8080/actuator/health` 检查。
+
+### 每日备份与恢复
+
+在 root 会话使用下列命令。脚本对运行中的 PostgreSQL 执行自定义格式 pg_dump，成功后才轮转，保留最近 7 份。文件名使用 UTC，cron 按服务器本地时间每日 03:15 执行。备份含个人健康数据和账号信息，请加密异地保存，并另存 .env。
+
+```bash
+cd /opt/health-app
+bash deploy/backup.sh
+echo '15 3 * * * root cd /opt/health-app && /bin/bash deploy/backup.sh >> /var/log/health-backup.log 2>&1' > /etc/cron.d/health-backup
+chmod 644 /etc/cron.d/health-backup
+```
+
+从旧虚拟机迁移时，先暂停手机同步，在旧仓库目录执行以下命令，将文件通过 SSH 安全传至新服务器。将最后一行中的 SSH 用户及主机换成实际值。在新服务器上用 sudo 将文件移至仅 root 可读的目录，下面恢复命令中的 `archive` 使用该文件的绝对路径。迁移完成后手机改用新地址重新登录。
+
+```bash
+umask 077
+docker compose -f compose.yaml exec -T postgres pg_dump -U health_app -d health_app -Fc --no-owner --no-acl > health-transfer.dump &&
+scp health-transfer.dump admin@health.example.org:~/
+```
+
+先恢复到全新临时库核对。用指定路径替换自动选择的最新备份即可恢复其他版本。
+
+```bash
+cd /opt/health-app
+prod() { docker compose -f docker-compose.prod.yaml --profile edge "$@"; }
+archive=$(ls -1t backups/health-*.dump | head -1)
+prod exec -T postgres createdb -U health_app health_restore &&
+prod exec -T postgres pg_restore -U health_app -d health_restore --no-owner --no-acl --exit-on-error --single-transaction < "$archive" &&
+prod exec -T postgres psql -U health_app -d health_restore -c 'SELECT count(*) FROM sys_user' -c 'SELECT version,success FROM flyway_schema_history'
+```
+
+需要正式切换时，先停止写入、另做最终备份，确认临时库是目标版本且没有其他客户端连接。下列命令保留原库，若已存在 `health_before_restore` 请先改用其他未占用的名字。只做演练时跳过切换，核对后可执行 `prod exec -T postgres dropdb -U health_app health_restore` 清理演练库。
+
+```bash
+prod stop caddy backend
+bash deploy/backup.sh &&
+prod exec -T postgres psql -X -v ON_ERROR_STOP=1 -U health_app -d postgres \
+  -c 'ALTER DATABASE health_app RENAME TO health_before_restore' \
+  -c 'ALTER DATABASE health_restore RENAME TO health_app' &&
+prod up -d --wait
+```
+
+### 升级
+
+在同一路径和项目名下升级。数据库卷随容器重建保留，Flyway 在启动时迁移。不要使用 `down -v`、清理卷或重新生成密钥。更新 .env 不会修改已有数据库角色的密码。
+
+```bash
+sudo -i
+cd /opt/health-app
+prod() { docker compose -f docker-compose.prod.yaml --profile edge "$@"; }
+bash deploy/backup.sh &&
+git pull --ff-only origin main &&
+prod config -q &&
+prod up -d --build --wait --wait-timeout 180 &&
+prod up -d --no-deps --force-recreate caddy
+prod ps
+curl -fsS "https://$(sed -n 's/^DOMAIN=//p' .env)/actuator/health"
+```
+
 ## M4 训练准备度参考
 
 Flyway V6 新增每日打卡与追加式快照。打卡、生成、历史查询及权重配置见[后端说明](backend/README.md#训练准备度参考)。
