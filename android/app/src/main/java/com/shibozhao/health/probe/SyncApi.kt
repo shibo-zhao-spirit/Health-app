@@ -161,8 +161,9 @@ class SyncApi(address: String) {
         val rotated = try {
             authenticate("/auth/refresh", JSONObject().put("refreshToken", tokens.refresh))
                 .also(saveRotated)
-        } catch (_: Exception) {
-            throw LoginRequired()
+        } catch (e: HttpFailure) {
+            if (e.status == 401 || e.status == 403) throw LoginRequired()
+            throw e
         }
         try {
             return send(rotated)

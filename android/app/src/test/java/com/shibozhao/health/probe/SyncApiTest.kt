@@ -60,6 +60,13 @@ class SyncApiTest {
         assertArrayEquals(batch.bytes, retry.body.readByteArray())
     }
 
+    @Test fun transientRefreshFailurePreservesSessionForRetry() {
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(MockResponse().setResponseCode(503))
+        val error = assertThrows(HttpFailure::class.java) { api.upload(batch, Tokens("old", "once")) { fail() } }
+        assertEquals(503, error.status)
+    }
+
     @Test fun failedRefreshRequiresLoginWithoutLoop() {
         server.enqueue(MockResponse().setResponseCode(401))
         server.enqueue(MockResponse().setResponseCode(401))

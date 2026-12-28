@@ -22,8 +22,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val PURPOSE = "读取最近 7 个自然日的步数、距离、活动消耗、基础代谢、心率和睡眠。" +
-    "手动同步时向你配置的服务器发送 Gadgetbridge 的日指标、心率样本和睡眠记录，" +
-    "本机加密保留一份未确认批次供手动重试。可在 Health Connect 撤销授权。" +
+    "手动、打开应用补同步及授权后每 6 小时后台同步时向你配置的服务器发送 Gadgetbridge 的日指标、心率样本和睡眠记录，" +
+    "本机加密保留最多三份未确认批次供联网重试。可在 Health Connect 撤销授权。" +
     "本地探查另可查看原始总消耗，探查结果不上传。探查未授权项时只试读 1 条，显示数量或异常。"
 
 class RationaleActivity : ComponentActivity() {

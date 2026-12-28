@@ -15,7 +15,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 
 @Composable
-fun TodayPage(model: TodayModel, host: SyncModel, granted: Set<String>?) {
+fun TodayPage(model: TodayModel, host: SyncModel, granted: Set<String>?,
+    supported: Boolean, notice: String, requestBackground: () -> Unit,
+) {
+    val sync by syncStatus.collectAsState()
     val busy = host.busy
     val data = model.data
     val draft = model.draft
@@ -49,6 +52,29 @@ fun TodayPage(model: TodayModel, host: SyncModel, granted: Set<String>?) {
             if (model.failure.isNotBlank()) {
                 Text(model.failure, color = colors.error)
                 if (data != null) Text("下方为上次读取的结果，请刷新核对。")
+            }
+        }
+        item {
+            Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = colors.surface)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val last = if (sync.time == 0L) "尚未同步" else
+                        "上次同步 ${Instant.ofEpochMilli(sync.time).shanghaiTime()} · ${sync.outcome}"
+                    Text(last, style = MaterialTheme.typography.titleSmall,
+                        color = if ("失败" in last) colors.error else colors.primary)
+                    Text("待重试 ${sync.pending.size} 批" +
+                        if (sync.dropped == 0) "" else " · 已丢弃最早的 ${sync.dropped} 批")
+                    when {
+                        notice.isNotBlank() -> Text(notice)
+                        granted == null -> Text("正在核对健康权限…")
+                        syncTypes.keys.none { it in granted } -> Text("请先到「手动同步」授权健康数据读取")
+                        !supported -> Text("设备不支持后台读取，仅前台同步")
+                        BACKGROUND_READ !in granted -> {
+                            Text("未授权后台读取，仅前台同步。允许后每 6 小时读取并上传最近 7 天。")
+                            TextButton(onClick = requestBackground, enabled = !busy) { Text("允许后台读取") }
+                        }
+                        else -> Text("每 6 小时自动同步 · 联网后重试", color = colors.onSurfaceVariant)
+                    }
+                }
             }
         }
         if (data == null) return@LazyColumn

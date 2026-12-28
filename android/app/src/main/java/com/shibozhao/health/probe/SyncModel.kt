@@ -4,7 +4,9 @@ import android.app.Application
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.health.connect.client.HealthConnectClient
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.flow.first
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.IOException
@@ -26,8 +28,7 @@ class SyncModel(app: Application) : AndroidViewModel(app) {
         private set
     var today by mutableStateOf<TodayModel?>(null)
         private set
-    var pendingId by mutableStateOf<String?>(null)
-        private set
+    internal val sync = HealthSync(app)
     var result by mutableStateOf<UploadResult?>(null)
         private set
     var busy by mutableStateOf(false)
@@ -50,7 +51,7 @@ class SyncModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun <T> io(block: suspend () -> T) = withContext(Dispatchers.IO) { block() }
+    private suspend fun <T> io(block: suspend () -> T) = withContext(Dispatchers.IO) { sessionLock.withLock { block() } }
 
     internal fun task(progress: String, onError: ((String) -> Unit)? = null, action: suspend () -> Unit) {
         if (busy) return
@@ -66,7 +67,6 @@ class SyncModel(app: Application) : AndroidViewModel(app) {
                 onError?.invoke("请重新登录后重试。")
                 account = null
                 result = null
-                pendingId = null
                 message = "会话已失效，请用原地址和账号重新登录，再重试未完成的操作。"
                 io { store.forgetLogin() }
             } catch (e: Exception) {
@@ -102,7 +102,8 @@ class SyncModel(app: Application) : AndroidViewModel(app) {
         }
         if (today?.owner != owner) today = TodayModel(owner, this)
         account = owner
-        pendingId = io { store.retry(owner)?.id }
+        io { store.publish(owner) }
+        syncStatus.value.pending.forEach(sync::retryWhenConnected)
     }
 
     internal suspend fun pendingTraining(owner: Account, draft: TrainingDraft?) = io {
@@ -113,8 +114,7 @@ class SyncModel(app: Application) : AndroidViewModel(app) {
     internal suspend fun <T> authenticated(
         owner: Account, call: SyncApi.(Tokens, (Tokens) -> Unit) -> T,
     ): T = io {
-        val (current, pair) = store.login() ?: throw LoginRequired()
-        if (current != owner) throw LoginRequired()
+        val pair = store.authenticatedOwner(owner)
         SyncApi(owner.address).call(pair) { rotated -> store.saveLogin(owner, rotated) }
     }
 
@@ -140,46 +140,41 @@ class SyncModel(app: Application) : AndroidViewModel(app) {
     fun signOut() = task("正在清除本机会话…") {
         io {
             store.forgetLogin()
-            store.discard()
+            store.clearSync()
+            sync.schedule(false)
             store.discardTraining()
         }
         result = null
-        pendingId = null
         account = null
         training = null
         today = null
     }
 
-    fun discard() = task("正在清除本机重试副本…") {
-        io { store.discard() }
-        pendingId = null
+    fun discard(id: String) = task("正在清除本机重试副本…") {
+        val owner = account ?: return@task
+        io { store.discard(owner, id) }
     }
 
-    fun upload(retry: Boolean) {
+    fun upload(id: String?) {
         val owner = account ?: return
-        if (retry != (pendingId != null)) return
-        task(if (retry) "正在核对原批次…" else "正在读取 Gadgetbridge 最近 7 天的数据…") {
+        task(if (id != null) "正在核对原批次…" else "正在读取 Gadgetbridge 最近 7 天的数据…") {
             result = null
-            val batch = io {
-                val client = HealthConnectClient.getOrCreate(getApplication<Application>())
-                if (retry) {
-                    val original = requireNotNull(store.retry(owner))
-                    val granted = client.permissionController.getGrantedPermissions()
-                    if (!canReplay(original, granted)) throw PermissionChanged()
-                    original
-                } else {
-                    buildBatch(client.readSyncDays(), store.deviceId) { store.revision(owner, it) }
-                        .also { store.keep(owner, it) }
-                }
+            result = sync.run(if (id == null) Trigger.MANUAL else Trigger.REPLAY, owner, id)
+        }
+    }
+
+    internal suspend fun automatic(owner: Account, trigger: Trigger) {
+        try {
+            val response = sync.run(trigger, owner) ?: return
+            snapshotFlow { busy }.first { !it }
+            if (account == owner) {
+                result = response
+                today?.refresh()
             }
-            pendingId = batch.id
-            message = "正在上传批次 ${batch.id}"
-            val response = authenticated(owner) { pair, save -> upload(batch, pair, save) }
-            io { store.confirm(owner, response) }
-            result = response
-            pendingId = null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // HealthSync persisted the failure for the Today card.
         }
     }
 }
-
-private class PermissionChanged : Exception()

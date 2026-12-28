@@ -1,6 +1,10 @@
 package com.shibozhao.health.probe
 
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.callbackFlow
 import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.ComponentActivity
@@ -29,6 +33,7 @@ import kotlinx.coroutines.launch
 class SyncActivity : ComponentActivity() {
     private val model by viewModels<SyncModel>()
     private var granted by mutableStateOf<Set<String>?>(null)
+    private var supported by mutableStateOf(false)
     private var notice by mutableStateOf("")
     private var checking: Job? = null
     private val permissionsRequest = registerForActivityResult(
@@ -38,6 +43,12 @@ class SyncActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         checkPermissions()
+    }
+
+    override fun onPause() {
+        checking?.cancel()
+        granted = null
+        super.onPause()
     }
 
     private fun checkPermissions() {
@@ -51,6 +62,7 @@ class SyncActivity : ComponentActivity() {
                     return@launch
                 }
                 val client = HealthConnectClient.getOrCreate(this@SyncActivity)
+                supported = client.supportsBackground()
                 granted = client.permissionController.getGrantedPermissions()
                 notice = ""
             } catch (e: CancellationException) {
@@ -80,6 +92,27 @@ class SyncActivity : ComponentActivity() {
                 surface = Color.White, background = Color(0xFFF1F5F3),
                 onSurface = Color(0xFF172A26), onSurfaceVariant = Color(0xFF495F58),
             )) {
+                val account = model.account
+                val permissions = granted
+                LaunchedEffect(account, permissions) {
+                    if (account == null || permissions == null) return@LaunchedEffect
+                    val background = backgroundAllowed(supported, permissions)
+                    model.sync.schedule(background)
+                    model.automatic(account, Trigger.OPEN)
+                    if (!background) {
+                        // No background reads or uploads after denial. Retry when online while visible.
+                        val manager = getSystemService(ConnectivityManager::class.java)
+                        callbackFlow {
+                            val callback = object : ConnectivityManager.NetworkCallback() {
+                                override fun onAvailable(network: Network) { trySend(network) }
+                            }
+                            manager.registerDefaultNetworkCallback(callback)
+                            awaitClose { manager.unregisterNetworkCallback(callback) }
+                        }.collect {
+                            if (syncStatus.value.pending.isNotEmpty()) model.automatic(account, Trigger.NETWORK)
+                        }
+                    }
+                }
                 val probe = { startActivity(Intent(this, MainActivity::class.java)) }
                 var section by rememberSaveable(model.account) { mutableStateOf("今日") }
                 val training = model.training.takeIf { model.account != null }
@@ -90,7 +123,9 @@ class SyncActivity : ComponentActivity() {
                             AppSections(section, !model.busy, { section = it }, probe)
                         }
                         if (training != null && section == "今日") {
-                            TodayPage(requireNotNull(model.today), model, granted)
+                            TodayPage(requireNotNull(model.today), model, permissions, supported, notice) {
+                                open { permissionsRequest.launch(setOf(BACKGROUND_READ)) }
+                            }
                         } else if (training != null && section == "训练") {
                             TrainingPage(training, model.busy, model.message)
                         } else {
@@ -130,11 +165,12 @@ private fun SyncPage(
 ) {
     val owner = model.account
     val busy = model.busy
-    val pending = model.pendingId
+    val status by syncStatus.collectAsState()
+    val pending = status.pending.firstOrNull()
     var address by remember(model.savedAddress) { mutableStateOf(model.savedAddress) }
     var username by remember(owner) { mutableStateOf("") }
     var password by remember(owner) { mutableStateOf("") }
-    var confirm by remember { mutableStateOf<String?>(null) }
+    var confirm by remember(pending) { mutableStateOf<String?>(null) }
     if (confirm != null) {
         AlertDialog(
             onDismissRequest = { confirm = null },
@@ -143,7 +179,7 @@ private fun SyncPage(
                 else "会清除本机未确认批次，无法再按原请求重试。服务端已收到的数据不受影响。") },
             confirmButton = {
                 TextButton(onClick = {
-                    if (confirm == "logout") model.signOut() else model.discard()
+                    if (confirm == "logout") model.signOut() else pending?.let(model::discard)
                     confirm = null
                 }) { Text("确认") }
             },
@@ -167,7 +203,7 @@ private fun SyncPage(
                 OutlinedTextField(address, { address = it }, Modifier.fillMaxWidth(), enabled = !busy,
                     label = { Text("后端地址（含 http:// 或 https://）") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), singleLine = true)
-                Text("局域网填 IP 和端口，cpolar 填 HTTPS 域名。请确认是你自己的服务。")
+                Text("首次填写后将记住地址。登录并授权后，打开应用会补同步；另授权后台读取后每 6 小时自动同步。")
                 if (address.trim().startsWith("http:", true)) {
                     Text("HTTP 明文传输密码、令牌和健康数据，仅限受信任的局域网。", color = MaterialTheme.colorScheme.error)
                 }
@@ -213,7 +249,7 @@ private fun SyncPage(
             }
             item {
                 if (pending != null) Text("未确认批次\n$pending")
-                Button(onClick = { model.upload(retry = pending != null) },
+                Button(onClick = { model.upload(pending) },
                     enabled = !busy && granted != null, modifier = Modifier.fillMaxWidth()) {
                     Text(if (pending == null) "读取 7 天并上传" else "重试原批次（不重新读取）")
                 }

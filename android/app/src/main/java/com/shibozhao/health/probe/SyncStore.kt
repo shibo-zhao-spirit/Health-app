@@ -13,6 +13,12 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONObject
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.sync.Mutex
+
+// Workers and all foreground API calls share the same rotating refresh token.
+internal val sessionLock = Mutex()
+internal val syncStatus = MutableStateFlow(SyncStatus())
 
 // Called on the IO dispatcher. Secrets and pending request bodies never enter preferences.
 class SyncStore(context: Context) {
@@ -72,7 +78,7 @@ class SyncStore(context: Context) {
 
     fun saveLogin(account: Account, tokens: Tokens) {
         if (prefs.getString("owner", null) != account.namespace) {
-            pending.delete()
+            clearSync()
             training.delete()
             check(prefs.edit().putString("owner", account.namespace).commit())
         }
@@ -90,7 +96,27 @@ class SyncStore(context: Context) {
     }
 
     fun forgetLogin() = session.delete()
-    fun discard() = pending.delete()
+    fun clearSync() {
+        pending.delete()
+        check(prefs.edit().remove("attempt").remove("outcome").remove("dropped").commit())
+        syncStatus.value = SyncStatus()
+    }
+
+    fun authenticatedOwner(owner: Account): Tokens {
+        val (current, pair) = login() ?: throw LoginRequired()
+        if (current != owner) throw LoginRequired()
+        return pair
+    }
+
+    fun publish(account: Account, batches: BatchQueue = queue(account)) {
+        syncStatus.value = SyncStatus(prefs.getLong("attempt", 0), prefs.getString("outcome", "").orEmpty(),
+            batches.items.map { it.id }, prefs.getInt("dropped", 0))
+    }
+
+    fun record(account: Account, outcome: String) {
+        check(prefs.edit().putLong("attempt", System.currentTimeMillis()).putString("outcome", outcome).commit())
+        publish(account)
+    }
 
     fun keepTraining(account: Account, draft: TrainingDraft) =
         training.writeEncrypted("training:" + account.namespace, draft.toJson().toString().toByteArray())
@@ -100,11 +126,24 @@ class SyncStore(context: Context) {
 
     fun discardTraining() = training.delete()
 
-    fun keep(account: Account, batch: Batch) =
-        pending.writeEncrypted("batch:" + account.namespace, batch.bytes)
+    fun queue(account: Account) =
+        pending.decrypt("batch:" + account.namespace)?.let(BatchQueue::decode) ?: BatchQueue()
 
-    fun retry(account: Account): Batch? =
-        pending.decrypt("batch:" + account.namespace)?.let(::restoreBatch)
+    fun keep(account: Account, batch: Batch) {
+        val next = queue(account).append(batch) {
+            check(prefs.edit().putInt("dropped", prefs.getInt("dropped", 0) + 1).commit())
+            android.util.Log.w("HealthSync", "队列超限，已丢弃最旧批次 $it")
+        }
+        writeQueue(account, next)
+    }
+
+    fun discard(account: Account, id: String) = writeQueue(account, queue(account).remove(id))
+
+    private fun writeQueue(account: Account, next: BatchQueue) {
+        if (next.items.isEmpty()) pending.delete()
+        else pending.writeEncrypted("batch:" + account.namespace, next.encode())
+        publish(account, next)
+    }
 
     private fun revisionKey(account: Account, key: ScopeKey) =
         "revision:${account.namespace}:${key.date}:${key.metric}"
@@ -114,10 +153,10 @@ class SyncStore(context: Context) {
     fun confirm(account: Account, result: UploadResult) {
         val edit = prefs.edit()
         for (scope in result.results) {
-            edit.putLong(revisionKey(account, scope.key), scope.revision)
+            edit.putLong(revisionKey(account, scope.key), maxOf(revision(account, scope.key), scope.revision))
         }
         // A crash before deletion can only replay the exact same batch.
         check(edit.commit())
-        discard()
+        discard(account, result.batchId)
     }
 }
