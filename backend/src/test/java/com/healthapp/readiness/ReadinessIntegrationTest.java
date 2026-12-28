@@ -344,6 +344,20 @@ class ReadinessIntegrationTest extends PostgresTestSupport {
         assertThat(get("weights")).isEmpty();
     }
 
+    @Test
+    void disabledExplanationIsHiddenAndOnlyTodayOwnerCanRequestIt() throws Exception {
+        var data = call(owner, "PUT", CHECKIN, VALID, 200);
+        assertThat(data.get("aiEnabled").booleanValue()).isFalse();
+        String path = TODAY + "/" + data.at("/snapshot/id").asLong() + "/explanation";
+        call(null, "POST", path, null, 401);
+        assertThat(call(owner, "POST", path, null, 200).path("source").asText()).isEqualTo("DISABLED");
+        jdbc.update("INSERT INTO sys_user (username,password_hash) SELECT 'other', password_hash FROM sys_user");
+        call(login("other"), "POST", path, null, 404);
+        jdbc.update("UPDATE readiness_snapshot SET date = date - 1");
+        call(owner, "POST", path, null, 404);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM explanation_cache", Integer.class)).isZero();
+    }
+
     private String login(String name) throws Exception {
         return call(null, "POST", "auth/login",
                 json.writeValueAsString(Map.of("username", name, "password", password)), 200).get("accessToken").asText();

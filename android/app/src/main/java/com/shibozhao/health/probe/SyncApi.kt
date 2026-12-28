@@ -99,6 +99,15 @@ class SyncApi(address: String, private val timeoutSeconds: Long = 90) {
         return parseToday(JSONObject(body))
     }
 
+    internal fun explain(id: Long, access: String): String? {
+        val result = JSONObject(request("/readiness/today/$id/explanation", "POST", byteArrayOf(), access))
+        return when (result.getString("source")) {
+            "AI" -> result.getString("text").also { require(it.isNotBlank() && it.codePointCount(0, it.length) <= 100) }
+            "DISABLED" -> null
+            else -> ""
+        }
+    }
+
     fun submitCheckin(draft: CheckinDraft, tokens: Tokens, saveRotated: (Tokens) -> Unit): TodayData {
         val bytes = draft.json().toString().toByteArray(Charsets.UTF_8)
         return parseToday(JSONObject(authorized("/checkin/today", tokens, saveRotated, "PUT", bytes)))
@@ -175,6 +184,13 @@ class SyncApi(address: String, private val timeoutSeconds: Long = 90) {
         authorized("$SESSIONS/$id", tokens, saveRotated, "DELETE", expected = 204)
     }
 
+    internal fun rotate(tokens: Tokens, saveRotated: (Tokens) -> Unit): Tokens = try {
+        authenticate("/auth/refresh", JSONObject().put("refreshToken", tokens.refresh)).also(saveRotated)
+    } catch (e: HttpFailure) {
+        if (e.status == 401 || e.status == 403) throw LoginRequired()
+        throw e
+    }
+
     private fun authorized(
         path: String, tokens: Tokens, saveRotated: (Tokens) -> Unit,
         method: String = "GET", bytes: ByteArray? = null, expected: Int = 200,
@@ -186,13 +202,7 @@ class SyncApi(address: String, private val timeoutSeconds: Long = 90) {
             if (e.status != 401) throw e
         }
         // Never send the expired access token to refresh. Persist the new pair before replay.
-        val rotated = try {
-            authenticate("/auth/refresh", JSONObject().put("refreshToken", tokens.refresh))
-                .also(saveRotated)
-        } catch (e: HttpFailure) {
-            if (e.status == 401 || e.status == 403) throw LoginRequired()
-            throw e
-        }
+        val rotated = rotate(tokens, saveRotated)
         try {
             return send(rotated)
         } catch (e: HttpFailure) {

@@ -34,6 +34,21 @@ class ReadinessTest {
          "ruleVersion":"v1","inputUntil":"2026-04-01T23:00:00Z","generatedAt":"2026-04-01T23:01:00Z"}
     """)
 
+    @Test fun explanationIsOptInAndTargetsOnlyTheRequestedSnapshot() {
+        assertFalse(parseToday(today).aiEnabled)
+        assertTrue(parseToday(today.put("aiEnabled", true)).aiEnabled)
+        server.enqueue(MockResponse().setBody("""{"source":"AI","text":"今日准备度暂无法判断。"}"""))
+        assertEquals("今日准备度暂无法判断。", api.explain(8, tokens.access))
+        val request = server.takeRequest()
+        assertEquals("/api/v1/readiness/today/8/explanation", request.path)
+        assertEquals("Bearer old", request.getHeader("Authorization"))
+        assertEquals(0L, request.bodySize)
+        server.enqueue(MockResponse().setBody("""{"source":"RULE","text":"规则原文"}"""))
+        assertEquals("", api.explain(8, tokens.access))
+        server.enqueue(MockResponse().setBody("""{"source":"DISABLED","text":"未启用"}"""))
+        assertNull(api.explain(8, tokens.access))
+    }
+
     @Test fun overviewHasLocalTimeAndKeepsRealZero() {
         val state = parseToday(today)
         assertEquals(LocalDate.of(2026, 4, 2), state.date)

@@ -1,5 +1,12 @@
 # 健康管理 App
 
+## M6 产品功能
+
+- [账号安全](backend/README.md#登录接口)与[晨间提醒](android/README.md#晨间提醒)可在安卓「设置」管理。
+- [体重趋势](android/README.md#体重趋势)按最近 90 个上海自然日展示，独立于准备度评分。
+- [准备度 AI 解释](backend/README.md#可选的准备度解释)默认未配置。仅用户点按后才发送该快照的规则结果到指定模型服务。
+- 后端升级前按下文备份。Flyway V7 至 V9 分别增加登录失败计数、体重记录、解释缓存和每日用量。
+
 ## Ubuntu 生产部署
 
 以下在干净的 Ubuntu 24.04 LTS 上用有 sudo 权限的用户执行，默认 SSH 端口 22。生产使用独立项目 `health-prod`，下方旧版虚拟机章节仅供局域网开发。两个项目不共享数据卷，切换前请备份原库并用下文恢复流程迁移。
@@ -328,7 +335,7 @@ Compose v2，虚拟机需能访问 GitHub、Docker Hub 和 Maven Central。
 JDK 21 和 Maven 在构建容器内运行，无需在虚拟机安装。
 
 已有部署保留原目录、`.env` 和 PostgreSQL 卷。执行第 2 步的更新命令后，
-直接运行 `docker compose up -d --build`，按第 4 步检查健康状态。Flyway 自动升级到 V8。
+直接运行 `docker compose up -d --build`，按第 4 步检查健康状态。Flyway 自动升级到 V9。
 后端[集成测试](backend/README.md#本地集成测试)使用独立临时数据库，不会改动虚拟机中的健康数据。
 
 ### 1. 检查环境和端口
@@ -460,7 +467,7 @@ SQL
 check_schema
 ```
 
-预期 PostgreSQL 为 16.x，版本 1 至 8 各有一条成功记录。预置动作含 `push` 8 个、`pull` 6 个、
+预期 PostgreSQL 为 16.x，版本 1 至 9 各有一条成功记录。预置动作含 `push` 8 个、`pull` 6 个、
 `legs` 7 个和 `abs` 6 个。两张同步明细表均有可空的 `deleted_at`。
 五张同步表的主键与上方表格一致。
 首次初始化仅有一名用户 `owner`，时区为

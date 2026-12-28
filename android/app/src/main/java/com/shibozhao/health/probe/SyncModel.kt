@@ -116,7 +116,24 @@ class SyncModel(app: Application) : AndroidViewModel(app) {
         if (draft == null) store.discardTraining() else store.keepTraining(owner, draft)
     }
 
-    // 所有受保护的调用串行执行。每次重新读取令牌，以使用上一请求可能轮换的新令牌。
+    // 等待解释期间不占用全局任务或会话锁。只有令牌读取与轮换需要串行。
+    internal suspend fun explain(owner: Account, id: Long): String? = withContext(Dispatchers.IO) {
+        val api = SyncApi(owner.address, 8)
+        val access = io { store.authenticatedOwner(owner).access }
+        try {
+            api.explain(id, access)
+        } catch (e: HttpFailure) {
+            if (e.status != 401) throw e
+            val next = io {
+                val current = store.authenticatedOwner(owner)
+                if (current.access != access) current
+                else api.rotate(current) { store.saveLogin(owner, it) }
+            }
+            api.explain(id, next.access)
+        }
+    }
+
+    // 其他受保护的调用串行执行。每次重新读取令牌，以使用上一请求可能轮换的新令牌。
     internal suspend fun <T> authenticated(
         owner: Account, call: SyncApi.(Tokens, (Tokens) -> Unit) -> T,
     ): T = io {

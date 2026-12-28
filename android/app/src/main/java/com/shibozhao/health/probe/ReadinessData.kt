@@ -102,6 +102,7 @@ data class TodayMetric(val name: String, val value: String?, val status: Coverag
 data class TodayData(
     val date: LocalDate, val asOf: Instant, val sleep: TodayMetric, val heart: TodayMetric, val steps: TodayMetric,
     val recent: String, val next: String, val checkin: CheckinDraft?, val snapshot: ReadinessSnapshot?,
+    val aiEnabled: Boolean = false,
 )
 
 fun parseToday(json: JSONObject): TodayData {
@@ -140,6 +141,6 @@ fun parseToday(json: JSONObject): TodayData {
         metric("昨夜睡眠", "sleepCoverage", sleep), metric("夜间心率均值 · 01:00–06:00", "heartCoverage", heart),
         metric("昨日步数", "stepsCoverage", steps),
         if (type == null) "无数据" else "${latest.getString("date")} · ${type.label}",
-        advice, checkin, snapshot,
+        advice, checkin, snapshot, json.optBoolean("aiEnabled", false),
     )
 }

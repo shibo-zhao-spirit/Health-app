@@ -30,6 +30,11 @@ services:
       DB_PASSWORD: ${DB_PASSWORD:?请在 .env 设置 DB_PASSWORD}
       JWT_SECRET: ${JWT_SECRET:?请在 .env 设置 JWT_SECRET}
       INITIAL_USER_PASSWORD: ${INITIAL_USER_PASSWORD:-}
+      AI_ENABLED: ${AI_ENABLED:-true}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_ENDPOINT: ${AI_ENDPOINT:-}
+      AI_MODEL: ${AI_MODEL:-}
+      AI_DAILY_LIMIT: ${AI_DAILY_LIMIT:-20}
       TZ: Asia/Shanghai
     ports:
       - "8080:8080"

@@ -35,8 +35,18 @@ class ReadinessController {
             .build().readerFor(Checkin.class);
     private final ReadinessService service;
 
-    ReadinessController(ReadinessService service) {
+    private final ExplanationService explanations;
+
+    ReadinessController(ReadinessService service, ExplanationService explanations) {
         this.service = service;
+        this.explanations = explanations;
+    }
+
+    @PostMapping("/readiness/today/{id}/explanation")
+    ResponseEntity<ExplanationService.Result> explain(@AuthenticationPrincipal Jwt jwt, @PathVariable long id) {
+        return service.todaySnapshot(Long.parseLong(jwt.getSubject()), id)
+                .map(snapshot -> ResponseEntity.ok(explanations.explain(snapshot)))
+                .orElseGet(() -> ResponseEntity.notFound().build());
     }
 
     @GetMapping("/checkin/today")

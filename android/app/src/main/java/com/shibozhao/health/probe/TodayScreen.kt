@@ -11,7 +11,9 @@ import androidx.compose.ui.unit.dp
 import java.time.Duration
 import java.time.Instant
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 
 @Composable
@@ -86,7 +88,13 @@ fun TodayPage(model: TodayModel, host: SyncModel, granted: Set<String>?,
             }
         }
         if (data == null) return@LazyColumn
-        if (data.snapshot != null) item { SnapshotCard(data.snapshot) }
+        if (data.snapshot != null) item {
+            SnapshotCard(data.snapshot) {
+                if (data.aiEnabled && data.date == trainingToday()) {
+                    ExplanationPanel(model.owner, data.snapshot.id, host)
+                }
+            }
+        }
         item {
             Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = colors.surface)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -139,7 +147,44 @@ fun TodayPage(model: TodayModel, host: SyncModel, granted: Set<String>?,
 }
 
 @Composable
-fun SnapshotCard(snapshot: ReadinessSnapshot) {
+private fun ExplanationPanel(owner: Account, id: Long, host: SyncModel) {
+    val scope = rememberCoroutineScope()
+    var loading by remember(owner, id) { mutableStateOf(false) }
+    var result by remember(owner, id) { mutableStateOf<String?>(null) }
+    var disabled by remember(owner, id) { mutableStateOf(false) }
+    if (disabled) return
+    when {
+        loading -> Text("正在生成中文说明… 下方可直接查看规则原文。")
+        result == "" -> Text("AI 解释暂不可用，以下为规则原文。")
+        result != null -> {
+            Text("AI 解释", style = MaterialTheme.typography.titleSmall)
+            Text(result.orEmpty())
+        }
+        else -> {
+            Text("生成说明会将本次档位、分数、规则解释与缺失项发送给服务器配置的模型，不含打卡备注。",
+                style = MaterialTheme.typography.bodySmall)
+            OutlinedButton(onClick = {
+                loading = true
+                scope.launch {
+                    try {
+                        val text = host.explain(owner, id)
+                        disabled = text == null
+                        result = text
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        result = ""
+                    } finally {
+                        loading = false
+                    }
+                }
+            }) { Text("生成 AI 解释") }
+        }
+    }
+}
+
+@Composable
+fun SnapshotCard(snapshot: ReadinessSnapshot, explanation: (@Composable () -> Unit)? = null) {
     val colors = MaterialTheme.colorScheme
     val style = MaterialTheme.typography
     val background = when (snapshot.tier) {
@@ -161,6 +206,7 @@ fun SnapshotCard(snapshot: ReadinessSnapshot) {
                 }
             }
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                explanation?.invoke()
                 snapshot.dimensions.forEach { d ->
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {

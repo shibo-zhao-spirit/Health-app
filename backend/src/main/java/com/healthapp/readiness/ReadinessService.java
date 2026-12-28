@@ -25,18 +25,20 @@ class ReadinessService {
     private final ObjectMapper json;
     private final ReadinessInputs inputs;
     private final ReadinessWeights weights;
+    private final ExplanationModel model;
 
-    ReadinessService(JdbcTemplate jdbc, ObjectMapper json, ReadinessInputs inputs, ReadinessWeights weights) {
+    ReadinessService(JdbcTemplate jdbc, ObjectMapper json, ReadinessInputs inputs, ReadinessWeights weights, ExplanationModel model) {
         this.jdbc = jdbc;
         this.json = json;
         this.inputs = inputs;
         this.weights = weights;
+        this.model = model;
     }
 
     record Snapshot(long id, LocalDate date, Integer score, String tier, String confidence,
                     JsonNode dimensions, JsonNode missing, JsonNode hardRules, String suggestion,
                     String ruleVersion, Instant inputUntil, Instant generatedAt) {}
-    record Today(LocalDate date, Instant asOf, Checkin checkin, ReadinessInputs.Overview overview, Snapshot snapshot) {}
+    record Today(LocalDate date, Instant asOf, Checkin checkin, ReadinessInputs.Overview overview, Snapshot snapshot, boolean aiEnabled) {}
 
     Checkin checkin(long user) {
         return inputs.checkin(user, LocalDate.now(ZONE));
@@ -61,12 +63,18 @@ class ReadinessService {
                 : jdbc.query("""
                         SELECT * FROM readiness_snapshot WHERE user_id = ? AND date = ? ORDER BY id DESC LIMIT 1
                         """, this::snapshot, user, date).stream().findFirst().orElse(null);
-        return new Today(date, now.toInstant(), input.checkin(), inputs.overview(user, date, now, input), snapshot);
+        return new Today(date, now.toInstant(), input.checkin(), inputs.overview(user, date, now, input), snapshot, model.enabled());
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public List<ReadinessInputs.TrendDay> trends(long user) {
         return inputs.trends(user, OffsetDateTime.now(ZONE));
+    }
+
+    java.util.Optional<Snapshot> todaySnapshot(long user, long id) {
+        return jdbc.query("""
+                SELECT * FROM readiness_snapshot WHERE user_id = ? AND id = ? AND date = ?
+                """, this::snapshot, user, id, LocalDate.now(ZONE)).stream().findFirst();
     }
 
     List<Snapshot> history(long user, LocalDate from, LocalDate to) {
