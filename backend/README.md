@@ -78,6 +78,7 @@ EMPTY 分别表示有数据、未同步、未授权、无数据。同步跳过�
 | --- | --- | --- |
 | `/api/v1/auth/login` | `username`、`password` | 200，返回令牌对 |
 | `/api/v1/auth/refresh` | `refreshToken` | 200，返回新令牌对，旧 refresh token 立即失效 |
+| `/api/v1/auth/password` | `oldPassword`、`newPassword`，另需 Bearer 认证 | 204，吊销本人全部 refresh token，已签发 JWT 自然过期 |
 | `/api/v1/auth/logout` | `refreshToken`，另需 Bearer 认证 | 204，只吊销本人提交的 refresh token，重复登出仍返回 204 |
 
 令牌对包含 `tokenType`（Bearer）、`accessToken`、`expiresIn`（900 秒）和 `refreshToken`。
@@ -86,7 +87,10 @@ refresh token 由 32 字节随机数生成，数据库只存 SHA-256 摘要，�
 刷新时直接发送 refresh token，由数据库记录确定归属。不要附加过期的 JWT。
 如果附带 JWT，需有效且属于同一用户。客户端应串行刷新并保存新令牌对。
 
-账号不存在与密码错误都返回 401 和 `{"code":"INVALID_CREDENTIALS"}`。
+改密时旧密码不符返回 400 和 `WRONG_PASSWORD`。新密码至少 10 个字符，含字母和数字，UTF-8 最多 72 字节，否则返回 400 和 `WEAK_PASSWORD`。已有账号仍可用原密码登录后修改。
+
+Flyway V7 按用户名持久化登录失败计数。未知用户名与密码错误前四次均返回 401 和 `INVALID_CREDENTIALS`，第五次和其后 15 分钟内均返回 423 和 `LOGIN_LOCKED`，期间尝试不延长锁定。成功或锁定到期后重新计数。
+
 按直连 IP 在单个后端进程内限流，每 60 秒最多 10 次登录尝试，含成功请求。
 超限返回 429 和 `Retry-After: 60`，重启会清空计数。请勿在日志中记录密码或令牌。
 
@@ -173,7 +177,7 @@ mvn -f backend/pom.xml clean verify
 单独运行这组测试可执行 `mvn -f backend/pom.xml -Dtest=SyncIntegrationTest test`。
 
 训练测试使用真实 HTTP 请求覆盖动作库、增删改查、腿腹合练、休息日、日期范围、指定类型或全部类型的最近一次查询、
-跨用户隔离、数值边界、未来日期、动作筛选、单日分部位汇总与事务回滚。迁移测试在 V3 临时库中写入 7 天模拟步数，验证升级 V6 后原值不变且动作只预置一次。
+跨用户隔离、数值边界、未来日期、动作筛选、单日分部位汇总与事务回滚。迁移测试在 V3 临时库中写入 7 天模拟步数，验证升级至最新版本后原值不变且动作只预置一次。
 单独运行训练接口测试可执行 `mvn -f backend/pom.xml -Dtest=TrainingIntegrationTest test`。
 
 全量预期结果为 `Tests run: 45, Failures: 0, Errors: 0, Skipped: 0` 和 `BUILD SUCCESS`。

@@ -60,7 +60,7 @@ class SyncModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 action()
-                message = ""
+                if (message == progress) message = ""
             } catch (e: CancellationException) {
                 throw e
             } catch (_: LoginRequired) {
@@ -74,9 +74,14 @@ class SyncModel(app: Application) : AndroidViewModel(app) {
                     is PermissionChanged -> "原批次包含已撤权的数据。请恢复授权后重试，或放弃原批次重新读取。"
                     is HttpFailure -> when (e.status) {
                         401 -> "登录失败，请检查用户名和密码。"
+                        423 -> "连续登录失败 5 次，已锁定 15 分钟，请稍后重试。"
                         429 -> "请求过于频繁，请稍后再试。"
                         409 -> "批次 ID 冲突，请放弃原批次后重新读取。"
-                        400 -> "请求被拒绝（HTTP 400），请检查服务端契约。"
+                        400 -> when (e.code) {
+                            "WRONG_PASSWORD" -> "旧密码不正确。"
+                            "WEAK_PASSWORD" -> PASSWORD_RULE
+                            else -> "请求被拒绝（HTTP 400），请检查服务端契约。"
+                        }
                         else -> "服务器返回 HTTP ${e.status}。请核对地址和服务状态。"
                     }
                     is SocketTimeoutException -> "网络超时。"
@@ -135,6 +140,19 @@ class SyncModel(app: Application) : AndroidViewModel(app) {
                 openAccount(owner)
             }
         }
+    }
+
+    fun changePassword(old: String, next: String) = task("正在修改密码…") {
+        val owner = account ?: return@task
+        authenticated(owner) { tokens, save ->
+            changePassword(old, next, tokens, save)
+            store.forgetLogin()
+        }
+        result = null
+        account = null
+        training = null
+        today = null
+        message = "密码已修改，请用新密码重新登录。"
     }
 
     fun signOut() = task("正在清除本机会话…") {

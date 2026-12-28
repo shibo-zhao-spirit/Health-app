@@ -34,6 +34,23 @@ class AuthController {
         return ResponseEntity.ok(auth.login(body.username(), body.password()));
     }
 
+    record PasswordRequest(String oldPassword, String newPassword) {}
+
+    @PostMapping("/password")
+    ResponseEntity<?> changePassword(@RequestBody PasswordRequest body, @AuthenticationPrincipal Jwt jwt) {
+        return switch (auth.changePassword(Long.parseLong(jwt.getSubject()), body.oldPassword(), body.newPassword())) {
+            case SUCCESS -> ResponseEntity.noContent().build();
+            case WRONG_PASSWORD -> ResponseEntity.badRequest().body(Map.of("code", "WRONG_PASSWORD"));
+            case WEAK_PASSWORD -> ResponseEntity.badRequest().body(Map.of("code", "WEAK_PASSWORD"));
+        };
+    }
+
+    @ExceptionHandler(AuthService.LoginLocked.class)
+    @ResponseStatus(HttpStatus.LOCKED)
+    Map<String, String> locked() {
+        return Map.of("code", "LOGIN_LOCKED");
+    }
+
     @PostMapping("/refresh")
     AuthService.Tokens refresh(@RequestBody TokenRequest body, @AuthenticationPrincipal Jwt jwt) {
         // access token 过期时只需提交 refresh token。若同时携带 JWT，两者必须属于同一用户。

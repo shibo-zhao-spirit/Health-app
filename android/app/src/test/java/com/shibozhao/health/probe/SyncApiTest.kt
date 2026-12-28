@@ -20,6 +20,34 @@ class SyncApiTest {
             {"date":"2026-12-25","metric":"distance","status":"SKIPPED","code":"REVISION_CONFLICT","revision":6}
         ]}"""
 
+    @Test fun passwordFormChecksLengthComplexityAndConfirmation() {
+        val valid = "a123456789"
+        assertNull(passwordError("old", valid, valid))
+        assertNotNull(passwordError("", valid, valid))
+        assertNotNull(passwordError("old", valid, "mismatch"))
+        for (weak in listOf("abc123456", "1234567890", "abcdefghij", "密".repeat(24) + "1")) {
+            assertEquals(PASSWORD_RULE, passwordError("old", weak, weak))
+        }
+    }
+
+    @Test fun passwordChangeUsesBearerAndDoesNotRefreshOnWrongOldPassword() {
+        val pair = Tokens("active", "once")
+        server.enqueue(MockResponse().setResponseCode(400).setBody("""{"code":"WRONG_PASSWORD"}"""))
+        val error = assertThrows(HttpFailure::class.java) {
+            api.changePassword("bad", "replacement1", pair) { fail() }
+        }
+        assertEquals("WRONG_PASSWORD", error.code)
+        server.takeRequest()
+        server.enqueue(MockResponse().setResponseCode(204))
+        api.changePassword("old", "replacement1", pair) { fail() }
+        val request = server.takeRequest()
+        assertEquals("/api/v1/auth/password", request.path)
+        assertEquals("Bearer active", request.getHeader("Authorization"))
+        val body = JSONObject(request.body.readUtf8())
+        assertEquals("old", body.getString("oldPassword"))
+        assertEquals("replacement1", body.getString("newPassword"))
+    }
+
     @Test fun originRulesAndAccountIsolation() {
         assertEquals("https://demo.cpolar.cn", serverAddress(" https://demo.cpolar.cn/ "))
         assertEquals("http://192.168.1.7:8080", serverAddress("http://192.168.1.7:8080"))

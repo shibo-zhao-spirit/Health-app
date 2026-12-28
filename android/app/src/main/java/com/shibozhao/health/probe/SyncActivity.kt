@@ -120,12 +120,14 @@ class SyncActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     Column(Modifier.safeDrawingPadding().imePadding()) {
                         if (training != null) {
-                            AppSections(section, !model.busy, { section = it }, probe)
+                            AppSections(section, !model.busy) { section = it }
                         }
                         if (training != null && section == "今日") {
                             TodayPage(requireNotNull(model.today), model, permissions, supported, notice) {
                                 open { permissionsRequest.launch(setOf(BACKGROUND_READ)) }
                             }
+                        } else if (training != null && section == "设置") {
+                            SettingsPage(model, probe)
                         } else if (training != null && section == "趋势") {
                             TrendsPage(training.owner, model)
                         } else if (training != null && section == "训练") {
@@ -144,13 +146,13 @@ class SyncActivity : ComponentActivity() {
 }
 
 @Composable
-private fun AppSections(section: String, enabled: Boolean, select: (String) -> Unit, probe: () -> Unit) {
+private fun AppSections(section: String, enabled: Boolean, select: (String) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf("今日", "训练", "趋势", "手动同步", "探查").forEach { label ->
+        listOf("今日", "训练", "趋势", "手动同步", "设置").forEach { label ->
             val selected = label == section
             TextButton(
-                onClick = { if (label == "探查") probe() else select(label) },
+                onClick = { select(label) },
                 modifier = Modifier.weight(if (label == "手动同步") 1.85f else 1f).heightIn(min = 48.dp),
                 contentPadding = PaddingValues(horizontal = 4.dp),
                 enabled = enabled,

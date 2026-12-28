@@ -36,7 +36,7 @@ class Tokens(val access: String, val refresh: String) {
     init { require(access.isNotBlank() && refresh.isNotBlank()) }
 }
 
-class HttpFailure(val status: Int) : IOException()
+class HttpFailure(val status: Int, val code: String? = null) : IOException()
 class LoginRequired : IOException()
 
 class SyncApi(address: String) {
@@ -65,7 +65,10 @@ class SyncApi(address: String) {
             .apply { if (bearer != null) header("Authorization", "Bearer $bearer") }
             .build()
         return client.newCall(request).execute().use { response ->
-            if (response.code != expected) throw HttpFailure(response.code)
+            if (response.code != expected) {
+                val code = runCatching { JSONObject(response.peekBody(1024).string()).optString("code") }.getOrNull()
+                throw HttpFailure(response.code, code)
+            }
             if (expected == 204) "" else requireNotNull(response.body).string()
         }
     }
@@ -78,6 +81,11 @@ class SyncApi(address: String) {
 
     fun login(username: String, password: String): Tokens =
         authenticate("/auth/login", JSONObject().put("username", username).put("password", password))
+
+    fun changePassword(old: String, next: String, tokens: Tokens, saveRotated: (Tokens) -> Unit) {
+        val bytes = JSONObject().put("oldPassword", old).put("newPassword", next).toString().toByteArray()
+        authorized("/auth/password", tokens, saveRotated, "POST", bytes, expected = 204)
+    }
 
     fun upload(batch: Batch, tokens: Tokens, saveRotated: (Tokens) -> Unit): UploadResult {
         val body = authorized("/sync/batches", tokens, saveRotated, "POST", batch.bytes)

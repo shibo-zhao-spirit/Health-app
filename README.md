@@ -328,7 +328,7 @@ Compose v2，虚拟机需能访问 GitHub、Docker Hub 和 Maven Central。
 JDK 21 和 Maven 在构建容器内运行，无需在虚拟机安装。
 
 已有部署保留原目录、`.env` 和 PostgreSQL 卷。执行第 2 步的更新命令后，
-直接运行 `docker compose up -d --build`，按第 4 步检查健康状态。Flyway 自动升级到 V6。
+直接运行 `docker compose up -d --build`，按第 4 步检查健康状态。Flyway 自动升级到 V7。
 后端[集成测试](backend/README.md#本地集成测试)使用独立临时数据库，不会改动虚拟机中的健康数据。
 
 ### 1. 检查环境和端口
@@ -460,7 +460,7 @@ SQL
 check_schema
 ```
 
-预期 PostgreSQL 为 16.x，版本 1 至 6 各有一条成功记录。预置动作含 `push` 8 个、`pull` 6 个、
+预期 PostgreSQL 为 16.x，版本 1 至 7 各有一条成功记录。预置动作含 `push` 8 个、`pull` 6 个、
 `legs` 7 个和 `abs` 6 个。两张同步明细表均有可空的 `deleted_at`。
 五张同步表的主键与上方表格一致。
 首次初始化仅有一名用户 `owner`，时区为
@@ -520,7 +520,7 @@ print("M1.3 验收通过")
 PY
 ```
 
-同一 IP 在滚动 60 秒内最多登录 10 次。若多次运行遇到 429，等待 60 秒后重试。
+同一用户名连续失败 5 次后锁定 15 分钟，返回 423 和 `LOGIN_LOCKED`。同一 IP 在滚动 60 秒内最多登录 10 次。若多次运行遇到 429，等待 60 秒后重试。
 令牌期限、身份校验和过期测试见[后端说明](backend/README.md)。
 
 ### 7. 排查启动问题

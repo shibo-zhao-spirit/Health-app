@@ -179,6 +179,84 @@ class AuthIntegrationTest extends PostgresTestSupport {
         post("refresh", body(tokens), null, 401);
     }
 
+    @Test
+    void changeRevokesAllSessionsButKeepsCurrentAccessUntilExpiry() throws Exception {
+        var first = login("owner");
+        var second = login("owner");
+        jdbc.update("""
+                INSERT INTO sys_user (username, password_hash)
+                SELECT 'second', password_hash FROM sys_user WHERE username = 'owner'
+                """);
+        var other = login("second");
+        var next = UUID.randomUUID() + "a1";
+        String access = first.get("accessToken").asText();
+        var payload = Map.of("oldPassword", password, "newPassword", next);
+        post("password", payload, null, 401);
+        post("password", payload, access, 204);
+        post("refresh", body(first), null, 401);
+        post("refresh", body(second), null, 401);
+        post("refresh", body(other), null, 200);
+        post("logout", body(first), access, 204);
+        post("login", Map.of("username", "owner", "password", password), null, 401);
+        post("login", Map.of("username", "owner", "password", next), null, 200);
+    }
+
+    @Test
+    void concurrentRotationCannotEscapePasswordChange() throws Exception {
+        var session = login("owner");
+        var rotation = client.sendAsync(request("refresh", body(session), null), HttpResponse.BodyHandlers.ofString());
+        post("password", Map.of("oldPassword", password, "newPassword", UUID.randomUUID() + "b2"),
+                session.get("accessToken").asText(), 204);
+        var response = rotation.join();
+        assertThat(response.statusCode()).isIn(200, 401);
+        if (response.statusCode() == 200) {
+            post("refresh", body(json.readTree(response.body())), null, 401);
+        }
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM refresh_token WHERE revoked_at IS NULL", Long.class))
+                .isZero();
+    }
+
+    @Test
+    void rejectsWrongOldPasswordAndWeakReplacementsWithoutRevoking() throws Exception {
+        var tokens = login("owner");
+        String access = tokens.get("accessToken").asText();
+        assertThat(post("password", Map.of("oldPassword", "wrong", "newPassword", password), access, 400)
+                .path("code").asText()).isEqualTo("WRONG_PASSWORD");
+        for (String weak : new String[]{"abc123456", "1234567890", "abcdefghij", "密".repeat(24) + "1"}) {
+            assertThat(post("password", Map.of("oldPassword", password, "newPassword", weak), access, 400)
+                    .path("code").asText()).isEqualTo("WEAK_PASSWORD");
+        }
+        post("refresh", body(tokens), null, 200);
+        login("owner");
+    }
+
+    @Test
+    void fifthFailureLocksEvenCorrectPasswordUntilDeadline() throws Exception {
+        var bad = Map.of("username", "owner", "password", "bad");
+        for (int i = 0; i < 4; i++) post("login", bad, null, 401);
+        var locked = post("login", bad, null, 423);
+        assertThat(locked.path("code").asText()).isEqualTo("LOGIN_LOCKED");
+        assertThat(post("login", Map.of("username", "owner", "password", password), null, 423)).isEqualTo(locked);
+        assertThat(jdbc.queryForObject("""
+                SELECT locked_until BETWEEN now() + interval '14 minutes' AND now() + interval '15 minutes'
+                FROM login_attempt WHERE username = 'owner'
+                """, Boolean.class)).isTrue();
+        jdbc.update("UPDATE login_attempt SET locked_until = now() - interval '1 second'");
+        post("login", bad, null, 401);
+        login("owner");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM login_attempt", Integer.class)).isZero();
+    }
+
+    @Test
+    void nonexistentUserGetsIdenticalLock() throws Exception {
+        var bad = Map.of("username", "unknown", "password", password);
+        for (int i = 0; i < 4; i++) post("login", bad, null, 401);
+        for (int i = 0; i < 2; i++) {
+            assertThat(post("login", bad, null, 423).path("code").asText()).isEqualTo("LOGIN_LOCKED");
+        }
+        login("owner");
+    }
+
     private JsonNode login(String username) throws Exception {
         return post("login", Map.of("username", username, "password", password, "userId", "999"), null, 200);
     }
