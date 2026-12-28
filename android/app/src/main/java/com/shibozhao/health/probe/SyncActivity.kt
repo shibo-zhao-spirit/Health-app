@@ -32,6 +32,24 @@ import kotlinx.coroutines.launch
 
 class SyncActivity : ComponentActivity() {
     private val model by viewModels<SyncModel>()
+    private var focusCheckin by mutableStateOf(false)
+    private var notificationsAllowed by mutableStateOf(false)
+    private val notificationRequest = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { notificationsAllowed = Reminder(this).allowed() }
+
+    private fun enableNotifications() {
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            notificationRequest.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == OPEN_CHECKIN) focusCheckin = true
+    }
+
     private var granted by mutableStateOf<Set<String>?>(null)
     private var supported by mutableStateOf(false)
     private var notice by mutableStateOf("")
@@ -42,6 +60,7 @@ class SyncActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        notificationsAllowed = Reminder(this).allowed()
         checkPermissions()
     }
 
@@ -81,9 +100,15 @@ class SyncActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("focusCheckin", focusCheckin)
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        focusCheckin = savedInstanceState?.getBoolean("focusCheckin") ?: (intent.action == OPEN_CHECKIN)
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(
                 primary = Color(0xFF116653), onPrimary = Color.White,
@@ -115,6 +140,15 @@ class SyncActivity : ComponentActivity() {
                 }
                 val probe = { startActivity(Intent(this, MainActivity::class.java)) }
                 var section by rememberSaveable(model.account) { mutableStateOf("今日") }
+                LaunchedEffect(account, focusCheckin) {
+                    if (account == null) return@LaunchedEffect
+                    if (focusCheckin) section = "今日"
+                    val prefs = getSharedPreferences("morning", MODE_PRIVATE)
+                    if (!prefs.getBoolean("asked", false) && Reminder(this@SyncActivity).plan.enabled) {
+                        prefs.edit().putBoolean("asked", true).apply()
+                        enableNotifications()
+                    }
+                }
                 val training = model.training.takeIf { model.account != null }
                 BackHandler(section != "今日" && training != null) { if (!model.busy) section = "今日" }
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -123,11 +157,12 @@ class SyncActivity : ComponentActivity() {
                             AppSections(section, !model.busy) { section = it }
                         }
                         if (training != null && section == "今日") {
-                            TodayPage(requireNotNull(model.today), model, permissions, supported, notice) {
+                            TodayPage(requireNotNull(model.today), model, permissions, supported, notice,
+                                focusCheckin, { focusCheckin = false }) {
                                 open { permissionsRequest.launch(setOf(BACKGROUND_READ)) }
                             }
                         } else if (training != null && section == "设置") {
-                            SettingsPage(model, probe)
+                            SettingsPage(model, probe, notificationsAllowed, ::enableNotifications)
                         } else if (training != null && section == "趋势") {
                             TrendsPage(training.owner, model)
                         } else if (training != null && section == "训练") {

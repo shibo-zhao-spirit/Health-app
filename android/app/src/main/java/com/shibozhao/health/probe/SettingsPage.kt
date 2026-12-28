@@ -7,6 +7,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import android.app.TimePickerDialog
+import android.content.Intent
+import android.provider.Settings
+import java.time.LocalTime
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -22,7 +27,7 @@ internal fun passwordError(old: String, next: String, confirmation: String): Str
 }
 
 @Composable
-internal fun SettingsPage(model: SyncModel, probe: () -> Unit) {
+internal fun SettingsPage(model: SyncModel, probe: () -> Unit, allowed: Boolean, request: () -> Unit) {
     // 密码随页面销毁，不写入 SavedState。
     var old by remember { mutableStateOf("") }
     var next by remember { mutableStateOf("") }
@@ -31,6 +36,8 @@ internal fun SettingsPage(model: SyncModel, probe: () -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("设置", style = MaterialTheme.typography.headlineMedium)
+        ReminderSettings(allowed, request)
+        HorizontalDivider()
         Text("修改密码", style = MaterialTheme.typography.titleLarge)
         Text(PASSWORD_RULE)
         PasswordField("旧密码", old, !model.busy) { old = it }
@@ -52,4 +59,36 @@ private fun PasswordField(label: String, value: String, enabled: Boolean, update
     OutlinedTextField(value, update, Modifier.fillMaxWidth(), enabled = enabled, singleLine = true,
         label = { Text(label) }, visualTransformation = PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+}
+
+@Composable
+private fun ReminderSettings(allowed: Boolean, request: () -> Unit) {
+    val context = LocalContext.current
+    val reminder = remember(context) { Reminder(context) }
+    var plan by remember { mutableStateOf(reminder.plan) }
+    fun save(value: ReminderPlan) {
+        plan = value
+        reminder.update(value)
+    }
+    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Text("晨间打卡提醒", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+        Switch(checked = plan.enabled, onCheckedChange = {
+            save(plan.copy(enabled = it))
+            if (it && !allowed) request()
+        })
+    }
+    OutlinedButton(enabled = plan.enabled, onClick = {
+        TimePickerDialog(context, { _, hour, minute -> save(plan.copy(time = LocalTime.of(hour, minute))) },
+            plan.time.hour, plan.time.minute, true).show()
+    }) { Text("每天 ${plan.time} · 上海时间  修改") }
+    if (plan.enabled && !allowed) {
+        Text("通知权限或晨间打卡通知类别已关闭，无法发送提醒。请手动打开今日页打卡。",
+            color = MaterialTheme.colorScheme.error)
+        TextButton(onClick = {
+            context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+        }) { Text("前往系统通知设置") }
+    } else if (plan.enabled) {
+        Text("当天已打卡就不提醒。系统省电模式可能延迟送达。")
+    }
 }

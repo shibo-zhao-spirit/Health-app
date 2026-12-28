@@ -21,7 +21,7 @@ internal val sessionLock = Mutex()
 internal val syncStatus = MutableStateFlow(SyncStatus())
 
 // Called on the IO dispatcher. Secrets and pending request bodies never enter preferences.
-class SyncStore(context: Context) {
+class SyncStore(private val context: Context) {
     private val prefs = context.getSharedPreferences("manual-sync", Context.MODE_PRIVATE)
     private val session = AtomicFile(File(context.noBackupFilesDir, "session.bin"))
     private val pending = AtomicFile(File(context.noBackupFilesDir, "manual-batch.bin"))
@@ -78,6 +78,7 @@ class SyncStore(context: Context) {
 
     fun saveLogin(account: Account, tokens: Tokens) {
         if (prefs.getString("owner", null) != account.namespace) {
+            Reminder(context).resetDay()
             clearSync()
             training.delete()
             check(prefs.edit().putString("owner", account.namespace).commit())
@@ -95,7 +96,10 @@ class SyncStore(context: Context) {
         return account to Tokens(obj.getString("access"), obj.getString("refresh"))
     }
 
-    fun forgetLogin() = session.delete()
+    fun forgetLogin() {
+        session.delete()
+        Reminder(context).cancel()
+    }
     fun clearSync() {
         pending.delete()
         check(prefs.edit().remove("attempt").remove("outcome").remove("dropped").commit())

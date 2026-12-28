@@ -33,8 +33,10 @@ class TodayModel(val owner: Account, private val host: SyncModel) {
         }
         host.task(progress, { failure = it }) {
             val result = host.authenticated(owner) { tokens, save ->
-                if (submission != null) submitCheckin(submission, tokens, save)
-                else today(tokens, save, generate)
+                val response = if (submission != null) submitCheckin(submission, tokens, save)
+                    else today(tokens, save, generate)
+                if (response.checkin != null) Reminder(host.getApplication()).checked(response.date)
+                response
             }
             if (data?.date != result.date || submission != null || draft == null) {
                 draft = if (result.checkin == null) CheckinDraft() else null

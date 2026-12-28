@@ -39,7 +39,7 @@ class Tokens(val access: String, val refresh: String) {
 class HttpFailure(val status: Int, val code: String? = null) : IOException()
 class LoginRequired : IOException()
 
-class SyncApi(address: String) {
+class SyncApi(address: String, private val timeoutSeconds: Long = 90) {
     private val root = serverAddress(address) + "/api/v1"
 
     private companion object {
@@ -64,7 +64,7 @@ class SyncApi(address: String) {
             .method(method, bytes?.toRequestBody(json))
             .apply { if (bearer != null) header("Authorization", "Bearer $bearer") }
             .build()
-        return client.newCall(request).execute().use { response ->
+        return client.newCall(request).apply { timeout().timeout(timeoutSeconds, TimeUnit.SECONDS) }.execute().use { response ->
             if (response.code != expected) {
                 val code = runCatching { JSONObject(response.peekBody(1024).string()).optString("code") }.getOrNull()
                 throw HttpFailure(response.code, code)

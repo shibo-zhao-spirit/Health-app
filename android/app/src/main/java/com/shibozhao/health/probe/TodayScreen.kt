@@ -16,7 +16,8 @@ import kotlinx.coroutines.flow.first
 
 @Composable
 fun TodayPage(model: TodayModel, host: SyncModel, granted: Set<String>?,
-    supported: Boolean, notice: String, requestBackground: () -> Unit,
+    supported: Boolean, notice: String, focusCheckin: Boolean, focused: () -> Unit,
+    requestBackground: () -> Unit,
 ) {
     val sync by syncStatus.collectAsState()
     val busy = host.busy
@@ -33,8 +34,15 @@ fun TodayPage(model: TodayModel, host: SyncModel, granted: Set<String>?,
             delay(Duration.between(Instant.now(), tomorrow).toMillis().coerceAtLeast(1000))
         }
     }
+    LaunchedEffect(data?.snapshot?.id, data?.date, focusCheckin, busy) {
+        if (focusCheckin && !busy && data != null && data.date == trainingToday()) {
+            // 标题、同步状态、可选快照、概览之后就是打卡区。
+            list.scrollToItem(if (data.snapshot == null) 3 else 4)
+            focused()
+        }
+    }
     LaunchedEffect(data?.snapshot?.id) {
-        if (data?.snapshot != null) list.scrollToItem(0)
+        if (!focusCheckin && data?.snapshot != null) list.scrollToItem(0)
     }
     LazyColumn(
         Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(16.dp),

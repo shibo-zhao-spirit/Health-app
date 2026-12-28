@@ -107,6 +107,7 @@ class SyncModel(app: Application) : AndroidViewModel(app) {
         }
         if (today?.owner != owner) today = TodayModel(owner, this)
         account = owner
+        Reminder(getApplication()).schedule()
         io { store.publish(owner) }
         syncStatus.value.pending.forEach(sync::retryWhenConnected)
     }

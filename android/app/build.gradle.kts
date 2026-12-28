@@ -11,8 +11,8 @@ android {
         applicationId = "com.shibozhao.health.probe"
         minSdk = 28
         targetSdk = 36
-        versionCode = 9
-        versionName = "0.6.1"
+        versionCode = 10
+        versionName = "0.6.2"
     }
 
     buildFeatures { compose = true }
