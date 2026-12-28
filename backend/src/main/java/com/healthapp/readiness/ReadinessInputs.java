@@ -5,6 +5,7 @@ import com.healthapp.readiness.ReadinessEngine.Night;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -36,11 +37,10 @@ class ReadinessInputs {
                 rs.getInt(3), rs.getInt(4), rs.getString(5)), user, date).stream().findFirst().orElse(null);
     }
 
-    Input load(long user, LocalDate date, OffsetDateTime until) {
-        LocalDate first = date.minusDays(14);
+    private Map<LocalDate, Night> nights(long user, LocalDate first, OffsetDateTime until) {
         var from = first.atStartOfDay(ZONE).toOffsetDateTime();
         // 使用连接的上海时区按结束日分组。取覆盖凌晨的最长一段，排除午睡及多个来源的重复记录。
-        var nights = jdbc.query("""
+        return jdbc.query("""
                 WITH sleep AS (
                     SELECT end_at::date AS day, floor(max(extract(epoch FROM end_at - start_at)))::bigint AS seconds
                     FROM sleep_session
@@ -62,6 +62,47 @@ class ReadinessInputs {
             }
             return result;
         }, user, from, until, user, from, until);
+    }
+
+    record TrendDay(LocalDate date, Long sleepSeconds, Double heart, Long steps,
+                    Long sessions, BigDecimal volumeKg, String tier) {}
+
+    List<TrendDay> trends(long user, OffsetDateTime until) {
+        LocalDate today = until.toLocalDate();
+        LocalDate first = today.minusDays(13);
+        var nights = nights(user, first, until);
+        // Aggregate before joining so a training set cannot multiply a session or a snapshot.
+        return jdbc.query("""
+                WITH days AS (
+                    SELECT ?::date + i AS date FROM generate_series(0, 13) AS i
+                ), activity AS (
+                    SELECT date, max(value)::bigint AS steps FROM health_daily_metric
+                    WHERE user_id = ? AND date BETWEEN ? AND ? AND metric_type = 'steps' AND deleted_at IS NULL
+                    GROUP BY date
+                ), training AS (
+                    SELECT s.date, count(DISTINCT s.id) FILTER (WHERE s.type <> 'rest') AS sessions,
+                           coalesce(sum(t.weight_kg * t.reps), 0) AS volume
+                    FROM training_session s LEFT JOIN training_set t ON t.session_id = s.id AND NOT t.warmup
+                    WHERE s.user_id = ? AND s.date BETWEEN ? AND ?
+                    GROUP BY s.date
+                ), latest AS (
+                    SELECT DISTINCT ON (date) date, tier FROM readiness_snapshot
+                    WHERE user_id = ? AND date BETWEEN ? AND ? ORDER BY date, id DESC
+                )
+                SELECT date, steps, sessions, volume, tier FROM days
+                LEFT JOIN activity USING (date) LEFT JOIN training USING (date) LEFT JOIN latest USING (date)
+                ORDER BY date
+                """, (rs, row) -> {
+            var date = rs.getObject("date", LocalDate.class);
+            var night = nights.getOrDefault(date, new Night(0, null));
+            return new TrendDay(date, night.seconds() > 0 ? night.seconds() : null, night.heart(),
+                    rs.getObject("steps", Long.class), rs.getObject("sessions", Long.class),
+                    rs.getBigDecimal("volume"), rs.getString("tier"));
+        }, first, user, first, today, user, first, today, user, first, today);
+    }
+
+    Input load(long user, LocalDate date, OffsetDateTime until) {
+        var nights = nights(user, date.minusDays(14), until);
         Night last = nights.getOrDefault(date, new Night(0, null));
         var previous = nights.entrySet().stream().filter(e -> e.getKey().isBefore(date) && e.getValue().seconds() > 0)
                 .map(Map.Entry::getValue).toList();

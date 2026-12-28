@@ -96,6 +96,9 @@ class SyncApi(address: String) {
         return parseToday(JSONObject(authorized("/checkin/today", tokens, saveRotated, "PUT", bytes)))
     }
 
+    fun trends(tokens: Tokens, saveRotated: (Tokens) -> Unit): List<TrendDay> =
+        parseTrends(JSONArray(authorized("/trends", tokens, saveRotated)))
+
     fun readinessHistory(today: LocalDate, tokens: Tokens, saveRotated: (Tokens) -> Unit): List<ReadinessSnapshot> {
         val path = "/readiness/history?from=${today.minusDays(13)}&to=$today"
         val rows = JSONArray(authorized(path, tokens, saveRotated))

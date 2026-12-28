@@ -54,6 +54,67 @@ class ReadinessIntegrationTest extends PostgresTestSupport {
     }
 
     @Test
+    void trendsUseShanghaiDatesRealZeroesAndLatestTierOnly() throws Exception {
+        jdbc.update("""
+                INSERT INTO sleep_session (user_id,source,record_key,start_at,end_at) VALUES
+                (1,'w','main',current_date - interval '25 hours',current_date - interval '17 hours'),
+                (1,'w','nap',current_date - interval '14 hours',current_date - interval '2 hours')
+                """);
+        jdbc.update("""
+                INSERT INTO heart_rate_sample (user_id,source,sample_at,bpm,deleted_at) VALUES
+                (1,'w',current_date - interval '23 hours',50,null),
+                (1,'w',current_date - interval '22 hours',60,null),
+                (1,'w',current_date - interval '21 hours',99,now()),
+                (1,'w',current_date - interval '18 hours',90,null)
+                """);
+        jdbc.update("""
+                INSERT INTO health_daily_metric (user_id,date,metric_type,source,value,unit) VALUES
+                (1,current_date-13,'steps','w',0,'count'), (1,current_date-1,'steps','w',100,'count'),
+                (1,current_date-1,'steps','x',300,'count')
+                """);
+        jdbc.update("""
+                INSERT INTO training_session (user_id,date,type) VALUES
+                (1,current_date-1,'push'), (1,current_date-1,'pull'), (1,current_date-2,'rest')
+                """);
+        jdbc.update("""
+                INSERT INTO training_set (session_id,exercise_id,set_order,weight_kg,reps,rir,warmup) VALUES
+                (1,1,1,50,10,1,false),(1,1,2,40,5,1,false),(1,1,3,20,3,1,true),(2,9,1,20.5,10,1,false)
+                """);
+        call(owner, "PUT", CHECKIN, VALID, 200);
+        call(owner, "PUT", CHECKIN, VALID.replace(":2", ":5"), 200);
+        var rows = get("trends");
+        assertThat(rows).hasSize(14);
+        assertThat(rows.at("/0/date").asText()).isEqualTo(today.minusDays(13).toString());
+        assertThat(rows.at("/0/steps").isNumber()).isTrue();
+        assertThat(rows.at("/0/steps").longValue()).isZero();
+        assertThat(rows.at("/1/steps").isNull()).isTrue();
+        assertThat(rows.at("/1/volumeKg").isNull()).isTrue();
+        assertThat(rows.at("/11/volumeKg").isNumber()).isTrue();
+        assertThat(rows.at("/11/sessions").longValue()).isZero();
+        assertThat(rows.at("/12/sleepSeconds").intValue()).isEqualTo(28800);
+        assertThat(rows.at("/12/heart").doubleValue()).isEqualTo(55);
+        assertThat(rows.at("/12/steps").intValue()).isEqualTo(300);
+        assertThat(rows.at("/12/sessions").longValue()).isEqualTo(2);
+        assertThat(rows.at("/12/volumeKg").doubleValue()).isEqualTo(905);
+        assertThat(rows.at("/13/tier").asText()).isEqualTo("REST");
+    }
+
+    @Test
+    void trendsRejectAnonymousAndIgnoreRequestedUser() throws Exception {
+        call(null, "GET", "trends", null, 401);
+        call(owner, "PUT", CHECKIN, VALID, 200);
+        jdbc.update("INSERT INTO training_session (user_id,date,type) VALUES (1,current_date,'rest')");
+        jdbc.update("INSERT INTO sys_user (username,password_hash) SELECT 'other',password_hash FROM sys_user");
+        var rows = call(login("other"), "GET", "trends?userId=1", null, 200);
+        assertThat(rows).hasSize(14);
+        for (var day : rows) {
+            for (String key : List.of("sleepSeconds", "heart", "steps", "sessions", "volumeKg", "tier")) {
+                assertThat(day.path(key).isNull()).isTrue();
+            }
+        }
+    }
+
+    @Test
     void upsertAppendsAndOnlyJwtOwnerCanRead() throws Exception {
         call(null, "GET", TODAY, null, 401);
         call(null, "PUT", CHECKIN, VALID, 401);

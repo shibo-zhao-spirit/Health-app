@@ -64,6 +64,11 @@ class ReadinessService {
         return new Today(date, now.toInstant(), input.checkin(), inputs.overview(user, date, now, input), snapshot);
     }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public List<ReadinessInputs.TrendDay> trends(long user) {
+        return inputs.trends(user, OffsetDateTime.now(ZONE));
+    }
+
     List<Snapshot> history(long user, LocalDate from, LocalDate to) {
         if (from.getYear() < 1 || to.getYear() > 9999 || to.isBefore(from) || to.isAfter(from.plusDays(365))) {
             throw new IllegalArgumentException("日期范围无效");

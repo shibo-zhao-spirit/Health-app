@@ -126,6 +126,8 @@ class SyncActivity : ComponentActivity() {
                             TodayPage(requireNotNull(model.today), model, permissions, supported, notice) {
                                 open { permissionsRequest.launch(setOf(BACKGROUND_READ)) }
                             }
+                        } else if (training != null && section == "趋势") {
+                            TrendsPage(training.owner, model)
                         } else if (training != null && section == "训练") {
                             TrainingPage(training, model.busy, model.message)
                         } else {
@@ -145,11 +147,11 @@ class SyncActivity : ComponentActivity() {
 private fun AppSections(section: String, enabled: Boolean, select: (String) -> Unit, probe: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf("今日", "训练", "手动同步", "探查").forEach { label ->
+        listOf("今日", "训练", "趋势", "手动同步", "探查").forEach { label ->
             val selected = label == section
             TextButton(
                 onClick = { if (label == "探查") probe() else select(label) },
-                modifier = Modifier.weight(if (label == "手动同步") 1.5f else 1f).heightIn(min = 48.dp),
+                modifier = Modifier.weight(if (label == "手动同步") 1.85f else 1f).heightIn(min = 48.dp),
                 contentPadding = PaddingValues(horizontal = 4.dp),
                 enabled = enabled,
                 colors = if (selected) ButtonDefaults.filledTonalButtonColors() else ButtonDefaults.textButtonColors(),

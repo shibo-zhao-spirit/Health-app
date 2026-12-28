@@ -62,6 +62,11 @@ class ReadinessController {
         return service.today(Long.parseLong(jwt.getSubject()), null, true);
     }
 
+    @GetMapping("/trends")
+    List<ReadinessInputs.TrendDay> trends(@AuthenticationPrincipal Jwt jwt) {
+        return service.trends(Long.parseLong(jwt.getSubject()));
+    }
+
     @GetMapping("/readiness/history")
     List<ReadinessService.Snapshot> history(@AuthenticationPrincipal Jwt jwt,
                                             @RequestParam @DateTimeFormat(iso = DATE) LocalDate from,
